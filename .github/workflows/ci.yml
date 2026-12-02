@@ -1,0 +1,23 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - run: test -z "$(gofmt -l backend)"
+      - run: make test
+      - run: make config
+      - run: cp .env.example .env && docker compose up --build -d
+      - run: curl --fail --retry 15 --retry-connrefused --retry-delay 2 http://localhost:8080/healthz
+      - if: always()
+        run: docker compose logs && docker compose down -v

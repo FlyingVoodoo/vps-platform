@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+*.dump
+*.sql.gz
+*.log
+bin/
+coverage.out
+.idea/
+.DS_Store

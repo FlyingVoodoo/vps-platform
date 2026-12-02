@@ -1,0 +1,136 @@
+openapi: 3.0.3
+info:
+  title: VPS rental API
+  version: 0.1.0
+  description: Draft contract; business endpoints not implemented yet.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      security: []
+      responses:
+        '200': {description: Process alive}
+  /readyz:
+    get:
+      security: []
+      responses:
+        '200': {description: Database ready}
+        '503': {description: Not ready}
+  /api/v1/auth/login:
+    post:
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string, format: email}
+                password: {type: string, format: password}
+      responses:
+        '200': {description: JWT access token}
+        '401': {description: Invalid credentials}
+  /api/v1/plans:
+    get:
+      responses:
+        '200': {description: Paginated tariff list}
+    post:
+      responses:
+        '201': {description: Admin creates tariff}
+  /api/v1/instances:
+    get:
+      responses:
+        '200': {description: Paginated own instances}
+    post:
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [region_id, plan_id, name, days]
+              properties:
+                region_id: {type: integer, format: int64}
+                plan_id: {type: integer, format: int64}
+                name: {type: string, minLength: 1, maxLength: 100}
+                days: {type: integer, minimum: 1, maximum: 365}
+      responses:
+        '201': {description: Instance and rental created}
+        '409': {description: Insufficient resources or funds}
+  /api/v1/instances/{id}/extend:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [days]
+              properties:
+                days: {type: integer, minimum: 1, maximum: 365}
+      responses:
+        '200': {description: Rental extended}
+        '409': {description: Conflict}
+  /api/v1/instances/{id}/terminate:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      responses:
+        '200': {description: Instance terminated or already terminated}
+  /api/v1/wallet:
+    get:
+      responses:
+        '200': {description: Own balance and currency}
+  /api/v1/users/{id}/topup:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_minor]
+              properties:
+                amount_minor: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200': {description: Admin credits virtual balance}
+  /api/v1/reports/{name}:
+    get:
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [active-rentals, utilization, revenue, popular-plans, inactive-users, expiring-rentals, user-spend, price-history]
+      responses:
+        '200': {description: Admin report}
+components:
+  securitySchemes:
+    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: {type: string, format: uuid}
