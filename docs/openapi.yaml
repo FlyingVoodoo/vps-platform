@@ -1,136 +1,4312 @@
 openapi: 3.0.3
 info:
   title: VPS rental API
-  version: 0.1.0
-  description: Draft contract; business endpoints not implemented yet.
+  version: 0.2.0
+  description: 'Проект полного контракта Issue #7 для ревью Backend + DB, не описание уже реализованного
+    сервера. Предложения R1–R5 в contract-review.md требуют согласования. Общие правила api.md, SQL/idempotency
+    transactions.md, аналитика analytics.md. JSON: неизвестные поля/параметры, дубликаты query, неверный
+    Content-Type или тело у операции без requestBody — 400 validation_error. Деньги int64 копейки RUB,
+    время UTC Z. PATCH application/json, переданные поля изменяются атомарно; null только где явно разрешён.
+    Все защищённые операции повторно проверяют текущего пользователя в БД. SQL и внутренние чувствительные
+    поля не выдаются.'
 servers:
-  - url: http://localhost:8080
+- url: http://localhost:8080
 security:
-  - bearerAuth: []
+- bearerAuth: []
 paths:
   /healthz:
     get:
+      operationId: health_get
+      summary: Проверка процесса
+      description: 'Права: public. Без обращения к БД. 500 internal_error только при внутреннем сбое.'
+      tags:
+      - health
       security: []
+      x-permissions: public
       responses:
-        '200': {description: Process alive}
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: ok
+        '500':
+          $ref: '#/components/responses/InternalError'
   /readyz:
     get:
+      operationId: readiness_get
+      summary: Проверка доступности БД
+      description: 'Права: public. SELECT 1 с ограниченным timeout; 503 database_unavailable при недоступности
+        БД.'
+      tags:
+      - readiness
       security: []
+      x-permissions: public
       responses:
-        '200': {description: Database ready}
-        '503': {description: Not ready}
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: ok
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/v1/auth/login:
     post:
+      operationId: auth_login
+      summary: Вход по email/password
+      description: 'Права: public. Нормализовать email trim + lowercase. Неверный email или пароль: 401
+        invalid_credentials без уточнения причины; верный пароль disabled-пользователя: 403 user_disabled.
+        JWT HS256, срок 3600 секунд; правила проверки в api.md. Пример токена иллюстративный, подпись
+        невалидна.'
+      tags:
+      - auth
       security: []
+      x-permissions: public
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMDEiLCJyb2xlIjoidXNlciJ9.synthetic-signature
+                token_type: Bearer
+                expires_in: 3600
+                expires_at: '2026-01-15T12:00:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Неверные учётные данные.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                code: invalid_credentials
+                message: Неверный email или пароль
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [email, password]
-              properties:
-                email: {type: string, format: email}
-                password: {type: string, format: password}
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: demo@example.test
+              password: Synthetic-only-42!
+  /api/v1/users:
+    get:
+      operationId: users_list
+      summary: 'Список: User'
+      description: 'Права: admin. email_conflict; создание также создаёт пустой кошелёк. DELETE устанавливает
+        disabled_at; повтор — 204. total — все строки после фильтров до пагинации. items и total из одного
+        SQL snapshot. Неизвестные query-параметры — 400 validation_error. 401 unauthorized (токен отсутствует/невалиден);
+        403 user_disabled или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - users
+      security:
+      - bearerAuth: []
+      x-permissions: admin
       responses:
-        '200': {description: JWT access token}
-        '401': {description: Invalid credentials}
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPage'
+              example:
+                items:
+                - id: 101
+                  email: demo@example.test
+                  role: user
+                  created_at: '2026-01-15T12:00:00Z'
+                  disabled_at: null
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/UsersListSort'
+      - $ref: '#/components/parameters/Role'
+      - $ref: '#/components/parameters/Disabled'
+    post:
+      operationId: users_create
+      summary: Создать User
+      description: 'Права: admin. Создание User. 409 email_conflict. Создание пользователя и пустого кошелька
+        атомарно. Ограничения полей и исторических изменений — api.md (R2). 400 validation_error; 401
+        unauthorized; 403 forbidden/user_disabled; 500 internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - users
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '201':
+          description: Создано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+              example:
+                id: 101
+                email: demo@example.test
+                role: user
+                created_at: '2026-01-15T12:00:00Z'
+                disabled_at: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreate'
+            example:
+              email: demo@example.test
+              password: Synthetic-only-42!
+              role: user
+  /api/v1/users/{id}:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    get:
+      operationId: users_get
+      summary: Получить User
+      description: 'Права: admin.  Недоступная пользователю запись — 404 not_found. 401 unauthorized (токен
+        отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - users
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+              example:
+                id: 101
+                email: demo@example.test
+                role: user
+                created_at: '2026-01-15T12:00:00Z'
+                disabled_at: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    patch:
+      operationId: users_patch
+      summary: Изменить User
+      description: 'Права: admin. Атомарный PATCH переданных полей; пустой объект запрещён, null только
+        Price.valid_to. 409 email_conflict. Полная семантика изменений и истории — api.md (R2). 400 validation_error;
+        401 unauthorized; 403 forbidden/user_disabled; 404 not_found; 500 internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - users
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+              example:
+                id: 101
+                email: demo@example.test
+                role: user
+                created_at: '2026-01-15T12:00:00Z'
+                disabled_at: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserPatch'
+            example:
+              email: demo@example.test
+    delete:
+      operationId: users_delete
+      summary: Удалить/деактивировать User
+      description: 'Права: admin. disabled_at устанавливается один раз. История и связи сохраняются, каскадных
+        действий нет. Повтор — 204 без тела. 400 validation_error; 401 unauthorized; 403 forbidden/user_disabled;
+        404 not_found; 500 internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - users
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '204':
+          description: Выполнено, тело отсутствует
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/regions:
+    get:
+      operationId: regions_list
+      summary: 'Список: Region'
+      description: 'Права: admin/user. code_conflict. DELETE устанавливает enabled=false; повтор — 204.
+        Пользователю доступны только enabled записи; цены только enabled тарифов, по умолчанию текущие.
+        Admin видит все цены, если as_of отсутствует. total — все строки после фильтров до пагинации.
+        items и total из одного SQL snapshot. Неизвестные query-параметры — 400 validation_error. 401
+        unauthorized (токен отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable
+        или transaction_retry_exhausted.'
+      tags:
+      - regions
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegionPage'
+              example:
+                items:
+                - id: 101
+                  code: demo-1
+                  name: demo-vps
+                  enabled: true
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/RegionsListSort'
+      - $ref: '#/components/parameters/Enabled'
+    post:
+      operationId: regions_create
+      summary: Создать Region
+      description: 'Права: admin. Создание Region. 409 code_conflict. Ограничения полей и исторических
+        изменений — api.md (R2). 400 validation_error; 401 unauthorized; 403 forbidden/user_disabled;
+        500 internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - regions
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '201':
+          description: Создано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Region'
+              example:
+                id: 101
+                code: demo-1
+                name: demo-vps
+                enabled: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegionCreate'
+            example:
+              code: demo-1
+              name: demo-vps
+  /api/v1/regions/{id}:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    get:
+      operationId: regions_get
+      summary: Получить Region
+      description: 'Права: admin/user. Пользователь видит только enabled запись. Admin видит все записи.
+        Недоступная или отсутствующая запись — 404 not_found. 400 validation_error; 401 unauthorized;
+        403 forbidden/user_disabled; 500 internal_error; 503 database_unavailable.'
+      tags:
+      - regions
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Region'
+              example:
+                id: 101
+                code: demo-1
+                name: demo-vps
+                enabled: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    patch:
+      operationId: regions_patch
+      summary: Изменить Region
+      description: 'Права: admin. Атомарный PATCH переданных полей; пустой объект запрещён, null только
+        Price.valid_to. Полная семантика изменений и истории — api.md (R2). 400 validation_error; 401
+        unauthorized; 403 forbidden/user_disabled; 404 not_found; 500 internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - regions
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Region'
+              example:
+                id: 101
+                code: demo-1
+                name: demo-vps
+                enabled: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegionPatch'
+            example:
+              name: demo-vps
+    delete:
+      operationId: regions_delete
+      summary: Удалить/деактивировать Region
+      description: 'Права: admin. enabled=false. История и связи сохраняются, каскадных действий нет.
+        Повтор — 204 без тела. 400 validation_error; 401 unauthorized; 403 forbidden/user_disabled; 404
+        not_found; 500 internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - regions
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '204':
+          description: Выполнено, тело отсутствует
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/nodes:
+    get:
+      operationId: nodes_list
+      summary: 'Список: Node'
+      description: 'Права: admin. name_conflict, capacity_conflict. Регион узла неизменяем; capacity не
+        ниже used. DELETE устанавливает enabled=false; повтор — 204. total — все строки после фильтров
+        до пагинации. items и total из одного SQL snapshot. Неизвестные query-параметры — 400 validation_error.
+        401 unauthorized (токен отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable
+        или transaction_retry_exhausted.'
+      tags:
+      - nodes
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NodePage'
+              example:
+                items:
+                - id: 101
+                  region_id: 101
+                  name: demo-vps
+                  enabled: true
+                  resources:
+                    total_cpu: 8
+                    total_ram_mib: 8192
+                    total_disk_mib: 81920
+                    used_cpu: 2
+                    used_ram_mib: 2048
+                    used_disk_mib: 20480
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/NodesListSort'
+      - $ref: '#/components/parameters/RegionFilter'
+      - $ref: '#/components/parameters/Enabled'
+    post:
+      operationId: nodes_create
+      summary: Создать Node
+      description: 'Права: admin. Создание Node. 409 name_conflict. 404 not_found для отсутствующей ссылки.
+        Ограничения полей и исторических изменений — api.md (R2). 400 validation_error; 401 unauthorized;
+        403 forbidden/user_disabled; 500 internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - nodes
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '201':
+          description: Создано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Node'
+              example:
+                id: 101
+                region_id: 101
+                name: demo-vps
+                enabled: true
+                resources:
+                  total_cpu: 8
+                  total_ram_mib: 8192
+                  total_disk_mib: 81920
+                  used_cpu: 2
+                  used_ram_mib: 2048
+                  used_disk_mib: 20480
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodeCreate'
+            example:
+              region_id: 101
+              name: demo-vps
+              total_cpu: 2
+              total_ram_mib: 2
+              total_disk_mib: 2
+  /api/v1/nodes/{id}:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    get:
+      operationId: nodes_get
+      summary: Получить Node
+      description: 'Права: admin.  Недоступная пользователю запись — 404 not_found. 401 unauthorized (токен
+        отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - nodes
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Node'
+              example:
+                id: 101
+                region_id: 101
+                name: demo-vps
+                enabled: true
+                resources:
+                  total_cpu: 8
+                  total_ram_mib: 8192
+                  total_disk_mib: 81920
+                  used_cpu: 2
+                  used_ram_mib: 2048
+                  used_disk_mib: 20480
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    patch:
+      operationId: nodes_patch
+      summary: Изменить Node
+      description: 'Права: admin. Атомарный PATCH переданных полей; пустой объект запрещён, null только
+        Price.valid_to. 409 name_conflict, capacity_conflict. Полная семантика изменений и истории — api.md
+        (R2). 400 validation_error; 401 unauthorized; 403 forbidden/user_disabled; 404 not_found; 500
+        internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - nodes
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Node'
+              example:
+                id: 101
+                region_id: 101
+                name: demo-vps
+                enabled: true
+                resources:
+                  total_cpu: 8
+                  total_ram_mib: 8192
+                  total_disk_mib: 81920
+                  used_cpu: 2
+                  used_ram_mib: 2048
+                  used_disk_mib: 20480
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NodePatch'
+            example:
+              name: demo-vps
+    delete:
+      operationId: nodes_delete
+      summary: Удалить/деактивировать Node
+      description: 'Права: admin. enabled=false. История и связи сохраняются, каскадных действий нет.
+        Повтор — 204 без тела. 400 validation_error; 401 unauthorized; 403 forbidden/user_disabled; 404
+        not_found; 500 internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - nodes
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '204':
+          description: Выполнено, тело отсутствует
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/v1/plans:
     get:
+      operationId: plans_list
+      summary: 'Список: Plan'
+      description: 'Права: admin/user. code_conflict, history_conflict. После первого использования cpu/ram_mib/disk_mib
+        неизменяемы. DELETE устанавливает enabled=false; повтор — 204. Пользователю доступны только enabled
+        записи; цены только enabled тарифов, по умолчанию текущие. Admin видит все цены, если as_of отсутствует.
+        total — все строки после фильтров до пагинации. items и total из одного SQL snapshot. Неизвестные
+        query-параметры — 400 validation_error. 401 unauthorized (токен отсутствует/невалиден); 403 user_disabled
+        или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - plans
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
       responses:
-        '200': {description: Paginated tariff list}
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanPage'
+              example:
+                items:
+                - id: 101
+                  code: demo-1
+                  cpu: 2
+                  ram_mib: 2048
+                  disk_mib: 20480
+                  enabled: true
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/PlansListSort'
+      - $ref: '#/components/parameters/Enabled'
     post:
+      operationId: plans_create
+      summary: Создать Plan
+      description: 'Права: admin. Создание Plan. 409 code_conflict. Ограничения полей и исторических изменений
+        — api.md (R2). 400 validation_error; 401 unauthorized; 403 forbidden/user_disabled; 500 internal_error;
+        503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - plans
+      security:
+      - bearerAuth: []
+      x-permissions: admin
       responses:
-        '201': {description: Admin creates tariff}
+        '201':
+          description: Создано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+              example:
+                id: 101
+                code: demo-1
+                cpu: 2
+                ram_mib: 2048
+                disk_mib: 20480
+                enabled: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlanCreate'
+            example:
+              code: demo-1
+              cpu: 2
+              ram_mib: 2048
+              disk_mib: 20480
+  /api/v1/plans/{id}:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    get:
+      operationId: plans_get
+      summary: Получить Plan
+      description: 'Права: admin/user. Пользователь видит только enabled запись. Admin видит все записи.
+        Недоступная или отсутствующая запись — 404 not_found. 400 validation_error; 401 unauthorized;
+        403 forbidden/user_disabled; 500 internal_error; 503 database_unavailable.'
+      tags:
+      - plans
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+              example:
+                id: 101
+                code: demo-1
+                cpu: 2
+                ram_mib: 2048
+                disk_mib: 20480
+                enabled: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    patch:
+      operationId: plans_patch
+      summary: Изменить Plan
+      description: 'Права: admin. Атомарный PATCH переданных полей; пустой объект запрещён, null только
+        Price.valid_to. 409 history_conflict. Полная семантика изменений и истории — api.md (R2). 400
+        validation_error; 401 unauthorized; 403 forbidden/user_disabled; 404 not_found; 500 internal_error;
+        503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - plans
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+              example:
+                id: 101
+                code: demo-1
+                cpu: 2
+                ram_mib: 2048
+                disk_mib: 20480
+                enabled: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlanPatch'
+            example:
+              cpu: 2
+    delete:
+      operationId: plans_delete
+      summary: Удалить/деактивировать Plan
+      description: 'Права: admin. enabled=false. История и связи сохраняются, каскадных действий нет.
+        Повтор — 204 без тела. 400 validation_error; 401 unauthorized; 403 forbidden/user_disabled; 404
+        not_found; 500 internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - plans
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '204':
+          description: Выполнено, тело отсутствует
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/prices:
+    get:
+      operationId: prices_list
+      summary: 'Список: Price'
+      description: 'Права: admin/user. price_overlap, history_conflict. Правила изменения интервалов и
+        удаления — api.md; DELETE физический только для будущей неиспользованной цены. Пользователю доступны
+        только enabled записи; цены только enabled тарифов, по умолчанию текущие. Admin видит все цены,
+        если as_of отсутствует. total — все строки после фильтров до пагинации. items и total из одного
+        SQL snapshot. Неизвестные query-параметры — 400 validation_error. 401 unauthorized (токен отсутствует/невалиден);
+        403 user_disabled или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - prices
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PricePage'
+              example:
+                items:
+                - id: 101
+                  plan_id: 101
+                  daily_price_minor: 1000
+                  valid_from: '2026-01-15T12:00:00Z'
+                  valid_to: null
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/PricesListSort'
+      - $ref: '#/components/parameters/PlanFilter'
+      - $ref: '#/components/parameters/AsOf'
+    post:
+      operationId: prices_create
+      summary: Создать Price
+      description: 'Права: admin. Создание Price. 409 price_overlap, history_conflict. 404 not_found для
+        отсутствующей ссылки. Ограничения полей и исторических изменений — api.md (R2). 400 validation_error;
+        401 unauthorized; 403 forbidden/user_disabled; 500 internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - prices
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '201':
+          description: Создано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Price'
+              example:
+                id: 101
+                plan_id: 101
+                daily_price_minor: 1000
+                valid_from: '2026-01-15T12:00:00Z'
+                valid_to: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PriceCreate'
+            example:
+              plan_id: 101
+              daily_price_minor: 1000
+              valid_from: '2026-01-15T12:00:00Z'
+  /api/v1/prices/{id}:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    get:
+      operationId: prices_get
+      summary: Получить Price
+      description: 'Права: admin/user. Пользователь видит цену только enabled тарифа, включая историческую/будущую.
+        Admin видит все записи. Недоступная или отсутствующая запись — 404 not_found. 400 validation_error;
+        401 unauthorized; 403 forbidden/user_disabled; 500 internal_error; 503 database_unavailable.'
+      tags:
+      - prices
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Price'
+              example:
+                id: 101
+                plan_id: 101
+                daily_price_minor: 1000
+                valid_from: '2026-01-15T12:00:00Z'
+                valid_to: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    patch:
+      operationId: prices_patch
+      summary: Изменить Price
+      description: 'Права: admin. Атомарный PATCH переданных полей; пустой объект запрещён, null только
+        Price.valid_to. 409 price_overlap, history_conflict. Полная семантика изменений и истории — api.md
+        (R2). 400 validation_error; 401 unauthorized; 403 forbidden/user_disabled; 404 not_found; 500
+        internal_error; 503 database_unavailable/transaction_retry_exhausted.'
+      tags:
+      - prices
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Price'
+              example:
+                id: 101
+                plan_id: 101
+                daily_price_minor: 1000
+                valid_from: '2026-01-15T12:00:00Z'
+                valid_to: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PricePatch'
+            example:
+              daily_price_minor: 1000
+    delete:
+      operationId: prices_delete
+      summary: Удалить/деактивировать Price
+      description: 'Права: admin. price_overlap, history_conflict. Правила изменения интервалов и удаления
+        — api.md; DELETE физический только для будущей неиспользованной цены. История и связанные объекты
+        не удаляются. 409 history_conflict при запрете удаления. Для физически удалённой цены повтор —
+        404. 401 unauthorized (токен отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable
+        или transaction_retry_exhausted.'
+      tags:
+      - prices
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '204':
+          description: Выполнено, тело отсутствует
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/v1/instances:
     get:
+      operationId: instances_list
+      summary: 'Список: Instance'
+      description: 'Права: admin/user. Только собственные экземпляры, включая terminated. Admin не получает
+        обход ownership. total — все строки после фильтров до пагинации. items и total из одного SQL snapshot.
+        Неизвестные query-параметры — 400 validation_error. 401 unauthorized (токен отсутствует/невалиден);
+        403 user_disabled или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - instances
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
       responses:
-        '200': {description: Paginated own instances}
-    post:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InstancePage'
+              example:
+                items:
+                - id: 101
+                  user_id: 101
+                  node_id: 101
+                  plan_id: 101
+                  region_id: 101
+                  name: demo-vps
+                  status: active
+                  created_at: '2026-01-15T12:00:00Z'
+                  terminated_at: null
+                  rental:
+                    id: 101
+                    starts_at: '2026-01-15T12:00:00Z'
+                    ends_at: '2026-02-14T12:00:00Z'
+                    closed_at: null
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
       parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/InstancesListSort'
+      - $ref: '#/components/parameters/Status'
+      - $ref: '#/components/parameters/RegionFilter'
+      - $ref: '#/components/parameters/PlanFilter'
+    post:
+      operationId: instances_rent
+      summary: Арендовать VPS
+      description: 'Права: admin/user. Владелец из JWT. Сутки = 24 часа. 404 not_found для отсутствующего
+        региона/тарифа; 409 catalog_disabled, price_unavailable, insufficient_resources, insufficient_funds,
+        amount_overflow, idempotency_conflict. Повтор: исходные 201 и тело, даже если VPS позже изменился.
+        Продолжительность и цена фиксируются SQL в момент операции. 401 unauthorized (токен отсутствует/невалиден);
+        403 user_disabled или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - instances
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
+      responses:
+        '201':
+          description: Создано
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RentalResult'
+              example:
+                instance:
+                  id: 101
+                  user_id: 101
+                  node_id: 101
+                  plan_id: 101
+                  region_id: 101
+                  name: demo-vps
+                  status: active
+                  created_at: '2026-01-15T12:00:00Z'
+                  terminated_at: null
+                  rental:
+                    id: 101
+                    starts_at: '2026-01-15T12:00:00Z'
+                    ends_at: '2026-02-14T12:00:00Z'
+                    closed_at: null
+                invoice:
+                  id: 101
+                  rental_id: 101
+                  plan_price_id: 101
+                  period_start: '2026-01-15T12:00:00Z'
+                  period_end: '2026-02-14T12:00:00Z'
+                  daily_price_minor: 100
+                  days: 30
+                  total_minor: 3000
+                  created_at: '2026-01-15T12:00:00Z'
+                wallet:
+                  user_id: 101
+                  balance_minor: 3000
+                  currency: RUB
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [region_id, plan_id, name, days]
-              properties:
-                region_id: {type: integer, format: int64}
-                plan_id: {type: integer, format: int64}
-                name: {type: string, minLength: 1, maxLength: 100}
-                days: {type: integer, minimum: 1, maximum: 365}
+              $ref: '#/components/schemas/RentRequest'
+            example:
+              region_id: 101
+              plan_id: 101
+              name: demo-vps
+              days: 30
+  /api/v1/instances/{id}:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    get:
+      operationId: instances_get
+      summary: 'Собственный VPS: get'
+      description: 'Права: admin/user. Чужой или отсутствующий VPS — 404 not_found. Имя можно менять и
+        у terminated экземпляра. 401 unauthorized (токен отсутствует/невалиден); 403 user_disabled или
+        forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - instances
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
       responses:
-        '201': {description: Instance and rental created}
-        '409': {description: Insufficient resources or funds}
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Instance'
+              example:
+                id: 101
+                user_id: 101
+                node_id: 101
+                plan_id: 101
+                region_id: 101
+                name: demo-vps
+                status: active
+                created_at: '2026-01-15T12:00:00Z'
+                terminated_at: null
+                rental:
+                  id: 101
+                  starts_at: '2026-01-15T12:00:00Z'
+                  ends_at: '2026-02-14T12:00:00Z'
+                  closed_at: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    patch:
+      operationId: instances_rename
+      summary: 'Собственный VPS: rename'
+      description: 'Права: admin/user. Чужой или отсутствующий VPS — 404 not_found. Имя можно менять и
+        у terminated экземпляра. 401 unauthorized (токен отсутствует/невалиден); 403 user_disabled или
+        forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - instances
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Instance'
+              example:
+                id: 101
+                user_id: 101
+                node_id: 101
+                plan_id: 101
+                region_id: 101
+                name: demo-vps
+                status: active
+                created_at: '2026-01-15T12:00:00Z'
+                terminated_at: null
+                rental:
+                  id: 101
+                  starts_at: '2026-01-15T12:00:00Z'
+                  ends_at: '2026-02-14T12:00:00Z'
+                  closed_at: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InstancePatch'
+            example:
+              name: demo-vps
   /api/v1/instances/{id}/extend:
     parameters:
-      - $ref: '#/components/parameters/Id'
+    - $ref: '#/components/parameters/Id'
     post:
+      operationId: instances_extend
+      summary: Продлить аренду
+      description: 'Права: admin/user. Чужой VPS — 404 not_found. 409 rental_not_active, rental_expired,
+        price_unavailable, insufficient_funds, amount_overflow, idempotency_conflict. Продление от прежнего
+        ends_at по текущей цене. Повтор: исходные 200 и тело. Деактивация каталога не запрещает продление.
+        401 unauthorized (токен отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable
+        или transaction_retry_exhausted.'
+      tags:
+      - instances
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RentalResult'
+              example:
+                instance:
+                  id: 101
+                  user_id: 101
+                  node_id: 101
+                  plan_id: 101
+                  region_id: 101
+                  name: demo-vps
+                  status: active
+                  created_at: '2026-01-15T12:00:00Z'
+                  terminated_at: null
+                  rental:
+                    id: 101
+                    starts_at: '2026-01-15T12:00:00Z'
+                    ends_at: '2026-02-14T12:00:00Z'
+                    closed_at: null
+                invoice:
+                  id: 101
+                  rental_id: 101
+                  plan_price_id: 101
+                  period_start: '2026-01-15T12:00:00Z'
+                  period_end: '2026-02-14T12:00:00Z'
+                  daily_price_minor: 100
+                  days: 30
+                  total_minor: 3000
+                  created_at: '2026-01-15T12:00:00Z'
+                wallet:
+                  user_id: 101
+                  balance_minor: 3000
+                  currency: RUB
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
       parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [days]
-              properties:
-                days: {type: integer, minimum: 1, maximum: 365}
-      responses:
-        '200': {description: Rental extended}
-        '409': {description: Conflict}
+              $ref: '#/components/schemas/ExtendRequest'
+            example:
+              days: 30
   /api/v1/instances/{id}/terminate:
     parameters:
-      - $ref: '#/components/parameters/Id'
+    - $ref: '#/components/parameters/Id'
     post:
+      operationId: instances_terminate
+      summary: Завершить VPS
+      description: 'Права: admin/user. Чужой VPS — 404 not_found. Без тела запроса и без возврата средств.
+        Повтор — 200 с текущим terminated экземпляром; ресурсы и событие не дублируются. 401 unauthorized
+        (токен отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - instances
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
       responses:
-        '200': {description: Instance terminated or already terminated}
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Instance'
+              example:
+                id: 101
+                user_id: 101
+                node_id: 101
+                plan_id: 101
+                region_id: 101
+                name: demo-vps
+                status: active
+                created_at: '2026-01-15T12:00:00Z'
+                terminated_at: null
+                rental:
+                  id: 101
+                  starts_at: '2026-01-15T12:00:00Z'
+                  ends_at: '2026-02-14T12:00:00Z'
+                  closed_at: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /api/v1/wallet:
     get:
+      operationId: wallet_get
+      summary: Собственный кошелёк
+      description: 'Права: admin/user.  401 unauthorized (токен отсутствует/невалиден); 403 user_disabled
+        или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - wallet
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
       responses:
-        '200': {description: Own balance and currency}
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+              example:
+                user_id: 101
+                balance_minor: 3000
+                currency: RUB
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/wallet/transactions:
+    get:
+      operationId: wallet_transactions_list
+      summary: 'Список: WalletTransaction'
+      description: 'Права: admin/user. Только собственные записи. amount_minor положителен для topup,
+        отрицателен для charge. request_id не публикуется. total — все строки после фильтров до пагинации.
+        items и total из одного SQL snapshot. Неизвестные query-параметры — 400 validation_error. 401
+        unauthorized (токен отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable
+        или transaction_retry_exhausted.'
+      tags:
+      - wallet
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletTransactionPage'
+              example:
+                items:
+                - id: 101
+                  user_id: 101
+                  amount_minor: 3000
+                  kind: topup
+                  invoice_id: null
+                  created_at: '2026-01-15T12:00:00Z'
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/WalletTransactionsListSort'
+      - $ref: '#/components/parameters/Kind'
+  /api/v1/instances/{id}/invoices:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    get:
+      operationId: instances_invoices_list
+      summary: 'Список: Invoice'
+      description: 'Права: admin/user. Только собственный VPS; чужой — 404 not_found. Все счета оплачены
+        атомарно со списанием. total_minor=daily_price_minor*days. total — все строки после фильтров до
+        пагинации. items и total из одного SQL snapshot. Неизвестные query-параметры — 400 validation_error.
+        401 unauthorized (токен отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable
+        или transaction_retry_exhausted.'
+      tags:
+      - instances
+      security:
+      - bearerAuth: []
+      x-permissions: admin/user
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoicePage'
+              example:
+                items:
+                - id: 101
+                  rental_id: 101
+                  plan_price_id: 101
+                  period_start: '2026-01-15T12:00:00Z'
+                  period_end: '2026-02-14T12:00:00Z'
+                  daily_price_minor: 100
+                  days: 30
+                  total_minor: 3000
+                  created_at: '2026-01-15T12:00:00Z'
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/InstancesInvoicesListSort'
   /api/v1/users/{id}/topup:
     parameters:
-      - $ref: '#/components/parameters/Id'
+    - $ref: '#/components/parameters/Id'
     post:
+      operationId: wallet_topup
+      summary: Административное пополнение
+      description: 'Права: admin. id — получатель; actor — admin из JWT. 409 idempotency_conflict, amount_overflow.
+        Пополнение disabled-получателя разрешено. Повтор: исходные 200 и тело. 401 unauthorized (токен
+        отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - wallet
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopupResult'
+              example:
+                transaction:
+                  id: 101
+                  user_id: 101
+                  amount_minor: 3000
+                  kind: topup
+                  invoice_id: null
+                  created_at: '2026-01-15T12:00:00Z'
+                wallet:
+                  user_id: 101
+                  balance_minor: 3000
+                  currency: RUB
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
       parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
+      - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [amount_minor]
-              properties:
-                amount_minor: {type: integer, format: int64, minimum: 1}
-      responses:
-        '200': {description: Admin credits virtual balance}
-  /api/v1/reports/{name}:
+              $ref: '#/components/schemas/TopupRequest'
+            example:
+              amount_minor: 1000
+  /api/v1/reports/active-rentals:
     get:
-      parameters:
-        - name: name
-          in: path
-          required: true
-          schema:
-            type: string
-            enum: [active-rentals, utilization, revenue, popular-plans, inactive-users, expiring-rentals, user-spend, price-history]
+      operationId: reports_active_rentals
+      summary: 'Список: ActiveRentalRow'
+      description: 'Права: admin. id = rental_id. Текущие instances.status=active и rentals.closed_at
+        IS NULL, включая истёкшие до завершения; даты не применимы. Live snapshot на начало SQL-запроса,
+        без кэша. Все отчёты пагинируются; ID tie-break ASC, если явно не указан составной ключ. total
+        — все строки после фильтров до пагинации. items и total из одного SQL snapshot. Неизвестные query-параметры
+        — 400 validation_error. 401 unauthorized (токен отсутствует/невалиден); 403 user_disabled или
+        forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - reports
+      security:
+      - bearerAuth: []
+      x-permissions: admin
       responses:
-        '200': {description: Admin report}
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActiveRentalRowPage'
+              example:
+                items:
+                - id: 101
+                  user_id: 101
+                  email: demo@example.test
+                  instance_id: 101
+                  region_id: 101
+                  region_code: demo-1
+                  plan_id: 101
+                  starts_at: '2026-01-15T12:00:00Z'
+                  ends_at: '2026-02-14T12:00:00Z'
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/ReportsActiveRentalsSort'
+      - $ref: '#/components/parameters/RegionFilter'
+      - $ref: '#/components/parameters/UserFilter'
+  /api/v1/reports/utilization:
+    get:
+      operationId: reports_utilization
+      summary: 'Список: UtilizationRow'
+      description: 'Права: admin. id = node_id. Все узлы, включая пустые (LEFT JOIN). percent=100*used/total,
+        округление до 2 знаков. Даты не применимы. Live snapshot на начало SQL-запроса, без кэша. Все
+        отчёты пагинируются; ID tie-break ASC, если явно не указан составной ключ. total — все строки
+        после фильтров до пагинации. items и total из одного SQL snapshot. Неизвестные query-параметры
+        — 400 validation_error. 401 unauthorized (токен отсутствует/невалиден); 403 user_disabled или
+        forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - reports
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UtilizationRowPage'
+              example:
+                items:
+                - id: 101
+                  region_id: 101
+                  name: demo-vps
+                  enabled: true
+                  total_cpu: 8
+                  total_ram_mib: 8192
+                  total_disk_mib: 81920
+                  used_cpu: 2
+                  used_ram_mib: 2048
+                  used_disk_mib: 20480
+                  cpu_percent: 25
+                  ram_percent: 25
+                  disk_percent: 25
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/ReportsUtilizationSort'
+      - $ref: '#/components/parameters/RegionFilter'
+      - $ref: '#/components/parameters/Enabled'
+  /api/v1/reports/revenue:
+    get:
+      operationId: reports_revenue
+      summary: 'Список: RevenueRow'
+      description: 'Права: admin. Сумма оплаченных invoices.total_minor по invoices.created_at в [from,to),
+        JOIN через rental/instance/node к региону. UTC month — первое число месяца. min_sales относится
+        к каждой паре (month,region_id). Пустые группы отсутствуют. Tie-break: month ASC, region_id ASC.
+        Произвольные границы: live SQL, не MV. Переполнение int64 — 409 amount_overflow. Live snapshot
+        на начало SQL-запроса, без кэша. Все отчёты пагинируются; ID tie-break ASC, если явно не указан
+        составной ключ. total — все строки после фильтров до пагинации. items и total из одного SQL snapshot.
+        Неизвестные query-параметры — 400 validation_error. 401 unauthorized (токен отсутствует/невалиден);
+        403 user_disabled или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - reports
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevenueRowPage'
+              example:
+                items:
+                - region_id: 101
+                  month: '2026-01-01'
+                  invoice_count: 2
+                  revenue_minor: 3000
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/ReportsRevenueSort'
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      - $ref: '#/components/parameters/RegionFilter'
+      - $ref: '#/components/parameters/MinSales'
+  /api/v1/reports/popular-plans:
+    get:
+      operationId: reports_popular_plans
+      summary: 'Список: PopularPlanRow'
+      description: 'Права: admin. id = plan_id. Количество созданных rentals по starts_at в [from,to),
+        включая позже terminated, продления не увеличивают счётчик. RANK() OVER (ORDER BY rental_count
+        DESC); одинаковое количество — одинаковый rank с пропусками. Только тарифы с арендой в периоде.
+        Фильтры до ранжирования. Live snapshot на начало SQL-запроса, без кэша. Все отчёты пагинируются;
+        ID tie-break ASC, если явно не указан составной ключ. total — все строки после фильтров до пагинации.
+        items и total из одного SQL snapshot. Неизвестные query-параметры — 400 validation_error. 401
+        unauthorized (токен отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable
+        или transaction_retry_exhausted.'
+      tags:
+      - reports
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PopularPlanRowPage'
+              example:
+                items:
+                - id: 101
+                  code: demo-1
+                  rental_count: 2
+                  rank: 1
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/ReportsPopularPlansSort'
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      - $ref: '#/components/parameters/RegionFilter'
+  /api/v1/reports/inactive-users:
+    get:
+      operationId: reports_inactive_users
+      summary: 'Список: InactiveUserRow'
+      description: 'Права: admin. id = user_id. NOT EXISTS instance со status=active; истёкший, но ещё
+        не завершённый VPS считается active. Включает пользователей без VPS вообще. Даты не применимы.
+        Live snapshot на начало SQL-запроса, без кэша. Все отчёты пагинируются; ID tie-break ASC, если
+        явно не указан составной ключ. total — все строки после фильтров до пагинации. items и total из
+        одного SQL snapshot. Неизвестные query-параметры — 400 validation_error. 401 unauthorized (токен
+        отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - reports
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InactiveUserRowPage'
+              example:
+                items:
+                - id: 101
+                  email: demo@example.test
+                  disabled_at: null
+                  created_at: '2026-01-15T12:00:00Z'
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/ReportsInactiveUsersSort'
+      - $ref: '#/components/parameters/Disabled'
+  /api/v1/reports/expiring-rentals:
+    get:
+      operationId: reports_expiring_rentals
+      summary: 'Список: ExpiringRentalRow'
+      description: 'Права: admin. id = rental_id. status=active, closed_at IS NULL, ends_at в [from,to);
+        from может быть в прошлом для поиска просроченных аренд. Live snapshot на начало SQL-запроса,
+        без кэша. Все отчёты пагинируются; ID tie-break ASC, если явно не указан составной ключ. total
+        — все строки после фильтров до пагинации. items и total из одного SQL snapshot. Неизвестные query-параметры
+        — 400 validation_error. 401 unauthorized (токен отсутствует/невалиден); 403 user_disabled или
+        forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - reports
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpiringRentalRowPage'
+              example:
+                items:
+                - id: 101
+                  user_id: 101
+                  email: demo@example.test
+                  instance_id: 101
+                  region_id: 101
+                  region_code: demo-1
+                  plan_id: 101
+                  starts_at: '2026-01-15T12:00:00Z'
+                  ends_at: '2026-02-14T12:00:00Z'
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/ReportsExpiringRentalsSort'
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      - $ref: '#/components/parameters/RegionFilter'
+      - $ref: '#/components/parameters/UserFilter'
+  /api/v1/reports/user-spend:
+    get:
+      operationId: reports_user_spend
+      summary: 'Список: UserSpendRow'
+      description: 'Права: admin. id = user_id. Сумма оплаченных invoices.total_minor по created_at в
+        [from,to), без topup; только пользователи со счетами. cumulative_spend_minor = SUM(spend_minor)
+        OVER (ORDER BY spend_minor DESC,user_id ASC ROWS UNBOUNDED PRECEDING), после фильтров и до пагинации;
+        смена sort не меняет cumulative. Переполнение int64 — 409 amount_overflow. Live snapshot на начало
+        SQL-запроса, без кэша. Все отчёты пагинируются; ID tie-break ASC, если явно не указан составной
+        ключ. total — все строки после фильтров до пагинации. items и total из одного SQL snapshot. Неизвестные
+        query-параметры — 400 validation_error. 401 unauthorized (токен отсутствует/невалиден); 403 user_disabled
+        или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - reports
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserSpendRowPage'
+              example:
+                items:
+                - id: 101
+                  email: demo@example.test
+                  invoice_count: 2
+                  spend_minor: 3000
+                  cumulative_spend_minor: 3000
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+        '409':
+          $ref: '#/components/responses/Conflict'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/ReportsUserSpendSort'
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      - $ref: '#/components/parameters/UserFilter'
+  /api/v1/reports/price-history:
+    get:
+      operationId: reports_price_history
+      summary: 'Список: PriceHistoryRow'
+      description: 'Права: admin. id = plan_price_id. Изменения с valid_from в [from,to), не пересечения
+        интервалов. LAG(daily_price_minor) по полному ряду тарифа ORDER BY valid_from,id до фильтра дат;
+        previous/change null для первой цены. change=current-previous. Включает отключённые тарифы. Live
+        snapshot на начало SQL-запроса, без кэша. Все отчёты пагинируются; ID tie-break ASC, если явно
+        не указан составной ключ. total — все строки после фильтров до пагинации. items и total из одного
+        SQL snapshot. Неизвестные query-параметры — 400 validation_error. 401 unauthorized (токен отсутствует/невалиден);
+        403 user_disabled или forbidden. 503 database_unavailable или transaction_retry_exhausted.'
+      tags:
+      - reports
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PriceHistoryRowPage'
+              example:
+                items:
+                - id: 101
+                  plan_id: 101
+                  daily_price_minor: 1000
+                  valid_from: '2026-01-15T12:00:00Z'
+                  valid_to: null
+                  previous_daily_price_minor: 900
+                  change_minor: 100
+                total: 1
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      parameters:
+      - $ref: '#/components/parameters/Limit'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/ReportsPriceHistorySort'
+      - $ref: '#/components/parameters/From'
+      - $ref: '#/components/parameters/To'
+      - $ref: '#/components/parameters/PlanFilter'
+  /api/v1/admin/maintenance/revenue/refresh:
+    post:
+      operationId: maintenance_refresh_revenue
+      summary: Обновить месячную materialized view
+      description: 'Права: admin. Предложение R4 для совместного ревью. Без тела. Синхронный REFRESH MATERIALIZED
+        VIEW; 200 после COMMIT. 409 refresh_in_progress при параллельном refresh. Только фиксированное
+        имя mv_monthly_revenue; SQL/имя объекта от клиента не принимаются. source_snapshot_at — метка
+        транзакции snapshot (не commit watermark), refreshed_at — завершение refresh. См. analytics.md.
+        401 unauthorized (токен отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable
+        или transaction_retry_exhausted.'
+      tags:
+      - maintenance
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshResult'
+              example:
+                view: mv_monthly_revenue
+                source_snapshot_at: '2026-01-15T12:00:00Z'
+                refreshed_at: '2026-01-15T12:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/v1/admin/maintenance/rentals/expire:
+    post:
+      operationId: maintenance_expire_rentals
+      summary: Завершить пакет истёкших аренд
+      description: 'Права: admin. Предложение R4 для совместного ревью. Передать {} для limit=20. Сервер
+        фиксирует cutoff=transaction_timestamp(); выбирает active с ends_at<=cutoff ORDER BY instance.id
+        ASC, максимум limit. Вся пачка в одной транзакции; завершает через SQL с повторной проверкой срока
+        под блокировкой. items только реально завершённые этой пачкой, по id ASC; processed=len(items).
+        has_more — наличие оставшихся подходящих строк в snapshot после изменений; это подсказка, не гарантия
+        при конкуренции. Это результат команды, не коллекция GET. Повтор безопасен. При ошибке откат всей
+        пачки. 401 unauthorized (токен отсутствует/невалиден); 403 user_disabled или forbidden. 503 database_unavailable
+        или transaction_retry_exhausted.'
+      tags:
+      - maintenance
+      security:
+      - bearerAuth: []
+      x-permissions: admin
+      responses:
+        '200':
+          description: Успешно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpireResult'
+              example:
+                cutoff: '2026-01-15T12:00:00Z'
+                items: []
+                processed: 0
+                has_more: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpireRequest'
+            example: {}
 components:
   securitySchemes:
-    bearerAuth: {type: http, scheme: bearer, bearerFormat: JWT}
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'Предложение R1: HS256, sub=user ID, role, iat, exp; 3600 секунд. Полные проверки в
+        api.md.'
   parameters:
     Id:
       name: id
       in: path
       required: true
-      schema: {type: integer, format: int64, minimum: 1}
+      description: Положительный идентификатор сущности.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+        example: 101
     IdempotencyKey:
       name: Idempotency-Key
       in: header
       required: true
-      schema: {type: string, format: uuid}
+      description: UUID, глобальная уникальность. Повтор возвращает сохранённые статус и тело; иной actor/operation/payload
+        — 409. См. transactions.md.
+      schema:
+        type: string
+        format: uuid
+      example: 7ec6a155-f0f1-4ad0-898f-a8ae04f97011
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Размер страницы.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Offset:
+      name: offset
+      in: query
+      required: false
+      description: Число пропущенных строк.
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+        default: 0
+    From:
+      name: from
+      in: query
+      required: true
+      description: Включительная граница периода.
+      schema:
+        type: string
+        format: date-time
+        pattern: Z$
+        example: '2026-01-15T12:00:00Z'
+        description: UTC RFC 3339, суффикс Z.
+    To:
+      name: to
+      in: query
+      required: true
+      description: Исключительная граница, строго больше from.
+      schema:
+        type: string
+        format: date-time
+        pattern: Z$
+        example: '2026-01-15T12:00:00Z'
+        description: UTC RFC 3339, суффикс Z.
+    RegionFilter:
+      name: region_id
+      in: query
+      required: false
+      description: Точное совпадение ID; неизвестный ID даёт пустой список.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+        example: 101
+    PlanFilter:
+      name: plan_id
+      in: query
+      required: false
+      description: Точное совпадение ID; неизвестный ID даёт пустой список.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+        example: 101
+    UserFilter:
+      name: user_id
+      in: query
+      required: false
+      description: Точное совпадение ID; неизвестный ID даёт пустой список.
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+        example: 101
+    Enabled:
+      name: enabled
+      in: query
+      required: false
+      description: Точное совпадение enabled. Только admin может запрашивать false.
+      schema:
+        type: boolean
+        example: true
+    Status:
+      name: status
+      in: query
+      required: false
+      description: Точное совпадение статуса экземпляра.
+      schema:
+        type: string
+        enum:
+        - active
+        - terminated
+    Role:
+      name: role
+      in: query
+      required: false
+      description: Точное совпадение роли.
+      schema:
+        type: string
+        enum:
+        - admin
+        - user
+    Disabled:
+      name: disabled
+      in: query
+      required: false
+      description: 'true: disabled_at IS NOT NULL; false: IS NULL.'
+      schema:
+        type: boolean
+        example: true
+    Kind:
+      name: kind
+      in: query
+      required: false
+      description: Тип записи кошелька.
+      schema:
+        type: string
+        enum:
+        - topup
+        - charge
+    AsOf:
+      name: as_of
+      in: query
+      required: false
+      description: Момент отбора интервала цены [valid_from,valid_to). Для user по умолчанию время начала
+        запроса; admin без параметра видит всю историю.
+      schema:
+        type: string
+        format: date-time
+        pattern: Z$
+        example: '2026-01-15T12:00:00Z'
+        description: UTC RFC 3339, суффикс Z.
+    MinSales:
+      name: min_sales
+      in: query
+      required: false
+      description: Минимум оплаченных счетов в группе, HAVING count(*) >= min_sales.
+      schema:
+        type: integer
+        format: int64
+        minimum: 0
+        default: 0
+    UsersListSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - id
+        - -id
+        - email
+        - -email
+        - created_at
+        - -created_at
+        default: id
+    RegionsListSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - id
+        - -id
+        - code
+        - -code
+        - name
+        - -name
+        default: id
+    NodesListSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - id
+        - -id
+        - name
+        - -name
+        default: id
+    PlansListSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - id
+        - -id
+        - code
+        - -code
+        - cpu
+        - -cpu
+        default: id
+    PricesListSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - id
+        - -id
+        - valid_from
+        - -valid_from
+        - daily_price_minor
+        - -daily_price_minor
+        default: id
+    InstancesListSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - id
+        - -id
+        - created_at
+        - -created_at
+        - name
+        - -name
+        default: id
+    WalletTransactionsListSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - -created_at
+        - created_at
+        - id
+        - -id
+        default: -created_at
+    InstancesInvoicesListSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - -created_at
+        - created_at
+        - id
+        - -id
+        default: -created_at
+    ReportsActiveRentalsSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - ends_at
+        - -ends_at
+        - id
+        - -id
+        default: ends_at
+    ReportsUtilizationSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - id
+        - -id
+        - cpu_percent
+        - -cpu_percent
+        default: id
+    ReportsRevenueSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — полный ключ строки ASC; см. описание отчёта.
+      schema:
+        type: string
+        enum:
+        - month
+        - -month
+        - revenue_minor
+        - -revenue_minor
+        default: month
+    ReportsPopularPlansSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - rank
+        - -rank
+        - rental_count
+        - -rental_count
+        - id
+        - -id
+        default: rank
+    ReportsInactiveUsersSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - id
+        - -id
+        - created_at
+        - -created_at
+        default: id
+    ReportsExpiringRentalsSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - ends_at
+        - -ends_at
+        - id
+        - -id
+        default: ends_at
+    ReportsUserSpendSort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - -spend_minor
+        - spend_minor
+        - id
+        - -id
+        default: -spend_minor
+    ReportsPriceHistorySort:
+      name: sort
+      in: query
+      required: false
+      description: Одно поле; - означает DESC. При равенстве — id ASC.
+      schema:
+        type: string
+        enum:
+        - valid_from
+        - -valid_from
+        - id
+        - -id
+        default: valid_from
+  schemas:
+    Id:
+      type: integer
+      format: int64
+      minimum: 1
+      example: 101
+    MoneyMinor:
+      type: integer
+      format: int64
+      minimum: 0
+      maximum: 9223372036854775807
+      example: 3000
+    Timestamp:
+      type: string
+      format: date-time
+      pattern: Z$
+      example: '2026-01-15T12:00:00Z'
+      description: UTC RFC 3339, суффикс Z.
+    Error:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          enum:
+          - validation_error
+          - invalid_credentials
+          - unauthorized
+          - user_disabled
+          - forbidden
+          - not_found
+          - email_conflict
+          - code_conflict
+          - name_conflict
+          - history_conflict
+          - price_overlap
+          - price_unavailable
+          - catalog_disabled
+          - insufficient_funds
+          - insufficient_resources
+          - rental_not_active
+          - rental_expired
+          - idempotency_conflict
+          - amount_overflow
+          - capacity_conflict
+          - refresh_in_progress
+          - internal_error
+          - database_unavailable
+          - transaction_retry_exhausted
+        message:
+          type: string
+          minLength: 1
+          example: Недостаточно средств
+      required:
+      - code
+      - message
+    Health:
+      type: object
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum:
+          - ok
+      required:
+      - status
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          example: demo@example.test
+        password:
+          type: string
+          format: password
+          description: Не более 72 байт UTF-8; пароль не нормализуется.
+          writeOnly: true
+          minLength: 1
+          maxLength: 72
+          example: Synthetic-only-42!
+      required:
+      - email
+      - password
+    LoginResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        access_token:
+          type: string
+          minLength: 1
+          example: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMDEiLCJyb2xlIjoidXNlciJ9.synthetic-signature
+        token_type:
+          type: string
+          enum:
+          - Bearer
+        expires_in:
+          type: integer
+          enum:
+          - 3600
+        expires_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+      required:
+      - access_token
+      - token_type
+      - expires_in
+      - expires_at
+    User:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        email:
+          type: string
+          format: email
+          example: demo@example.test
+        role:
+          type: string
+          enum:
+          - user
+          - admin
+        created_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        disabled_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+          nullable: true
+      required:
+      - id
+      - email
+      - role
+      - created_at
+      - disabled_at
+    UserCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          example: demo@example.test
+        password:
+          type: string
+          format: password
+          description: Не более 72 байт UTF-8; пароль не нормализуется.
+          writeOnly: true
+          minLength: 12
+          maxLength: 72
+          example: Synthetic-only-42!
+        role:
+          type: string
+          enum:
+          - user
+          - admin
+      required:
+      - email
+      - password
+      - role
+    UserPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+          example: demo@example.test
+        password:
+          type: string
+          format: password
+          description: Не более 72 байт UTF-8; пароль не нормализуется.
+          writeOnly: true
+          minLength: 12
+          maxLength: 72
+          example: Synthetic-only-42!
+        role:
+          type: string
+          enum:
+          - user
+          - admin
+        disabled:
+          type: boolean
+          example: true
+      minProperties: 1
+    Region:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: ^[a-z0-9][a-z0-9-]*$
+          example: demo-1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+          example: demo-vps
+        enabled:
+          type: boolean
+          example: true
+      required:
+      - id
+      - code
+      - name
+      - enabled
+    RegionCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: ^[a-z0-9][a-z0-9-]*$
+          example: demo-1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+          example: demo-vps
+        enabled:
+          type: boolean
+          example: true
+          default: true
+      required:
+      - code
+      - name
+    RegionPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+          example: demo-vps
+        enabled:
+          type: boolean
+          example: true
+      minProperties: 1
+    Resources:
+      type: object
+      additionalProperties: false
+      properties:
+        total_cpu:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        total_ram_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        total_disk_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        used_cpu:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 2147483647
+          example: 0
+        used_ram_mib:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 2147483647
+          example: 0
+        used_disk_mib:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 2147483647
+          example: 0
+      required:
+      - total_cpu
+      - total_ram_mib
+      - total_disk_mib
+      - used_cpu
+      - used_ram_mib
+      - used_disk_mib
+    Node:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        region_id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+          example: demo-vps
+        enabled:
+          type: boolean
+          example: true
+        resources:
+          $ref: '#/components/schemas/Resources'
+      required:
+      - id
+      - region_id
+      - name
+      - enabled
+      - resources
+    NodeCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        region_id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+          example: demo-vps
+        enabled:
+          type: boolean
+          example: true
+          default: true
+        total_cpu:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        total_ram_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        total_disk_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+      required:
+      - region_id
+      - name
+      - total_cpu
+      - total_ram_mib
+      - total_disk_mib
+    NodePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+          example: demo-vps
+        enabled:
+          type: boolean
+          example: true
+        total_cpu:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        total_ram_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        total_disk_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+      minProperties: 1
+    Plan:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: ^[a-z0-9][a-z0-9-]*$
+          example: demo-1
+        cpu:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        ram_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2048
+        disk_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 20480
+        enabled:
+          type: boolean
+          example: true
+      required:
+      - id
+      - code
+      - cpu
+      - ram_mib
+      - disk_mib
+      - enabled
+    PlanCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: ^[a-z0-9][a-z0-9-]*$
+          example: demo-1
+        cpu:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        ram_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2048
+        disk_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 20480
+        enabled:
+          type: boolean
+          example: true
+          default: true
+      required:
+      - code
+      - cpu
+      - ram_mib
+      - disk_mib
+    PlanPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        cpu:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        ram_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2048
+        disk_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 20480
+        enabled:
+          type: boolean
+          example: true
+      minProperties: 1
+    Price:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        plan_id:
+          $ref: '#/components/schemas/Id'
+        daily_price_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+          example: 1000
+        valid_from:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        valid_to:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+          nullable: true
+      required:
+      - id
+      - plan_id
+      - daily_price_minor
+      - valid_from
+      - valid_to
+    PriceCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        plan_id:
+          $ref: '#/components/schemas/Id'
+        daily_price_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+          example: 1000
+        valid_from:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        valid_to:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+          nullable: true
+          default: null
+      required:
+      - plan_id
+      - daily_price_minor
+      - valid_from
+    PricePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        daily_price_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+          example: 1000
+        valid_from:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        valid_to:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+          nullable: true
+      minProperties: 1
+    Rental:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        starts_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        ends_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-02-14T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        closed_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+          nullable: true
+      required:
+      - id
+      - starts_at
+      - ends_at
+      - closed_at
+    Instance:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        user_id:
+          $ref: '#/components/schemas/Id'
+        node_id:
+          $ref: '#/components/schemas/Id'
+        plan_id:
+          $ref: '#/components/schemas/Id'
+        region_id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+          example: demo-vps
+        status:
+          type: string
+          enum:
+          - active
+          - terminated
+        created_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        terminated_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+          nullable: true
+        rental:
+          $ref: '#/components/schemas/Rental'
+      required:
+      - id
+      - user_id
+      - node_id
+      - plan_id
+      - region_id
+      - name
+      - status
+      - created_at
+      - terminated_at
+      - rental
+    InstancePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+          example: demo-vps
+      required:
+      - name
+    RentRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        region_id:
+          $ref: '#/components/schemas/Id'
+        plan_id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+          example: demo-vps
+        days:
+          type: integer
+          minimum: 1
+          maximum: 365
+          example: 30
+      required:
+      - region_id
+      - plan_id
+      - name
+      - days
+    ExtendRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        days:
+          type: integer
+          minimum: 1
+          maximum: 365
+          example: 30
+      required:
+      - days
+    TopupRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+          example: 1000
+      required:
+      - amount_minor
+    Wallet:
+      type: object
+      additionalProperties: false
+      properties:
+        user_id:
+          $ref: '#/components/schemas/Id'
+        balance_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        currency:
+          type: string
+          enum:
+          - RUB
+      required:
+      - user_id
+      - balance_minor
+      - currency
+    WalletTransaction:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        user_id:
+          $ref: '#/components/schemas/Id'
+        amount_minor:
+          type: integer
+          format: int64
+          minimum: -9223372036854775807
+          maximum: 9223372036854775807
+          example: -3000
+        kind:
+          type: string
+          enum:
+          - topup
+          - charge
+        invoice_id:
+          type: integer
+          format: int64
+          minimum: 1
+          example: 101
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+      required:
+      - id
+      - user_id
+      - amount_minor
+      - kind
+      - invoice_id
+      - created_at
+    Invoice:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        rental_id:
+          $ref: '#/components/schemas/Id'
+        plan_price_id:
+          $ref: '#/components/schemas/Id'
+        period_start:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        period_end:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-02-14T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        daily_price_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+          example: 100
+        days:
+          type: integer
+          minimum: 1
+          maximum: 365
+          example: 30
+        total_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+          example: 3000
+        created_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+      required:
+      - id
+      - rental_id
+      - plan_price_id
+      - period_start
+      - period_end
+      - daily_price_minor
+      - days
+      - total_minor
+      - created_at
+    RentalResult:
+      type: object
+      additionalProperties: false
+      properties:
+        instance:
+          $ref: '#/components/schemas/Instance'
+        invoice:
+          $ref: '#/components/schemas/Invoice'
+        wallet:
+          $ref: '#/components/schemas/Wallet'
+      required:
+      - instance
+      - invoice
+      - wallet
+    TopupResult:
+      type: object
+      additionalProperties: false
+      properties:
+        transaction:
+          $ref: '#/components/schemas/WalletTransaction'
+        wallet:
+          $ref: '#/components/schemas/Wallet'
+      required:
+      - transaction
+      - wallet
+    UserPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    RegionPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Region'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    NodePage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Node'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    PlanPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Plan'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    PricePage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Price'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    InstancePage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Instance'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    WalletTransactionPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WalletTransaction'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    InvoicePage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Invoice'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    ActiveRentalRow:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        user_id:
+          $ref: '#/components/schemas/Id'
+        email:
+          type: string
+          format: email
+          example: demo@example.test
+        instance_id:
+          $ref: '#/components/schemas/Id'
+        region_id:
+          $ref: '#/components/schemas/Id'
+        region_code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: ^[a-z0-9][a-z0-9-]*$
+          example: demo-1
+        plan_id:
+          $ref: '#/components/schemas/Id'
+        starts_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        ends_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-02-14T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+      required:
+      - id
+      - user_id
+      - email
+      - instance_id
+      - region_id
+      - region_code
+      - plan_id
+      - starts_at
+      - ends_at
+    UtilizationRow:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        region_id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: \S
+          example: demo-vps
+        enabled:
+          type: boolean
+          example: true
+        total_cpu:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        total_ram_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        total_disk_mib:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 2147483647
+          example: 2
+        used_cpu:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 2147483647
+          example: 0
+        used_ram_mib:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 2147483647
+          example: 0
+        used_disk_mib:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 2147483647
+          example: 0
+        cpu_percent:
+          type: number
+          minimum: 0
+          maximum: 100
+          example: 25
+        ram_percent:
+          type: number
+          minimum: 0
+          maximum: 100
+          example: 25
+        disk_percent:
+          type: number
+          minimum: 0
+          maximum: 100
+          example: 25
+      required:
+      - id
+      - region_id
+      - name
+      - enabled
+      - total_cpu
+      - total_ram_mib
+      - total_disk_mib
+      - used_cpu
+      - used_ram_mib
+      - used_disk_mib
+      - cpu_percent
+      - ram_percent
+      - disk_percent
+    RevenueRow:
+      type: object
+      additionalProperties: false
+      properties:
+        region_id:
+          $ref: '#/components/schemas/Id'
+        month:
+          type: string
+          format: date
+          example: '2026-01-01'
+        invoice_count:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 2
+        revenue_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+      required:
+      - region_id
+      - month
+      - invoice_count
+      - revenue_minor
+    PopularPlanRow:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: ^[a-z0-9][a-z0-9-]*$
+          example: demo-1
+        rental_count:
+          type: integer
+          format: int64
+          minimum: 1
+          example: 2
+        rank:
+          type: integer
+          format: int64
+          minimum: 1
+          example: 1
+      required:
+      - id
+      - code
+      - rental_count
+      - rank
+    InactiveUserRow:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        email:
+          type: string
+          format: email
+          example: demo@example.test
+        disabled_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+      required:
+      - id
+      - email
+      - disabled_at
+      - created_at
+    ExpiringRentalRow:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        user_id:
+          $ref: '#/components/schemas/Id'
+        email:
+          type: string
+          format: email
+          example: demo@example.test
+        instance_id:
+          $ref: '#/components/schemas/Id'
+        region_id:
+          $ref: '#/components/schemas/Id'
+        region_code:
+          type: string
+          minLength: 1
+          maxLength: 32
+          pattern: ^[a-z0-9][a-z0-9-]*$
+          example: demo-1
+        plan_id:
+          $ref: '#/components/schemas/Id'
+        starts_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        ends_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-02-14T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+      required:
+      - id
+      - user_id
+      - email
+      - instance_id
+      - region_id
+      - region_code
+      - plan_id
+      - starts_at
+      - ends_at
+    UserSpendRow:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        email:
+          type: string
+          format: email
+          example: demo@example.test
+        invoice_count:
+          type: integer
+          format: int64
+          minimum: 1
+          example: 2
+        spend_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+        cumulative_spend_minor:
+          $ref: '#/components/schemas/MoneyMinor'
+      required:
+      - id
+      - email
+      - invoice_count
+      - spend_minor
+      - cumulative_spend_minor
+    PriceHistoryRow:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        plan_id:
+          $ref: '#/components/schemas/Id'
+        daily_price_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+          example: 1000
+        valid_from:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        valid_to:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+          nullable: true
+        previous_daily_price_minor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9223372036854775807
+          example: 1000
+          nullable: true
+        change_minor:
+          type: integer
+          format: int64
+          minimum: -9223372036854775807
+          maximum: 9223372036854775807
+          nullable: true
+          example: 100
+      required:
+      - id
+      - plan_id
+      - daily_price_minor
+      - valid_from
+      - valid_to
+      - previous_daily_price_minor
+      - change_minor
+    ActiveRentalRowPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ActiveRentalRow'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    UtilizationRowPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UtilizationRow'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    RevenueRowPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RevenueRow'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    PopularPlanRowPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PopularPlanRow'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    InactiveUserRowPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InactiveUserRow'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    ExpiringRentalRowPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExpiringRentalRow'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    UserSpendRowPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserSpendRow'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    PriceHistoryRowPage:
+      type: object
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PriceHistoryRow'
+        total:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - items
+      - total
+      - limit
+      - offset
+    RefreshResult:
+      type: object
+      additionalProperties: false
+      properties:
+        view:
+          type: string
+          enum:
+          - mv_monthly_revenue
+        source_snapshot_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        refreshed_at:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+      required:
+      - view
+      - source_snapshot_at
+      - refreshed_at
+    ExpireRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+    ExpireResult:
+      type: object
+      additionalProperties: false
+      properties:
+        cutoff:
+          type: string
+          format: date-time
+          pattern: Z$
+          example: '2026-01-15T12:00:00Z'
+          description: UTC RFC 3339, суффикс Z.
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Instance'
+        processed:
+          type: integer
+          minimum: 0
+          maximum: 100
+        has_more:
+          type: boolean
+      required:
+      - cutoff
+      - items
+      - processed
+      - has_more
+  responses:
+    BadRequest:
+      description: Некорректные параметры запроса. Машинные коды операции указаны в description.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: validation_error
+            message: Некорректные параметры запроса
+    Unauthorized:
+      description: Требуется действующий токен. Машинные коды операции указаны в description.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: unauthorized
+            message: Требуется действующий токен
+    Forbidden:
+      description: Недостаточно прав. Машинные коды операции указаны в description.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: forbidden
+            message: Недостаточно прав
+    NotFound:
+      description: Объект не найден. Машинные коды операции указаны в description.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: not_found
+            message: Объект не найден
+    Conflict:
+      description: Операция конфликтует с состоянием. Машинные коды операции указаны в description.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: history_conflict
+            message: Операция конфликтует с состоянием
+    InternalError:
+      description: Внутренняя ошибка. Машинные коды операции указаны в description.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: internal_error
+            message: Внутренняя ошибка
+    Unavailable:
+      description: База данных недоступна. Машинные коды операции указаны в description.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: database_unavailable
+            message: База данных недоступна

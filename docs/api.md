@@ -1,2 +1,151 @@
-# API уточнения
-OpenAPI v0.1 — начальный контракт, Backend завершает схемы ответов и CRUD до реализации. Админ CRUD users/regions/nodes/plans/prices (DELETE = деактивация или запрет при истории); GET /api/v1/instances/{id}, PATCH имени, GET /api/v1/regions, GET /api/v1/plans/{id}, GET /api/v1/wallet/transactions, GET /api/v1/instances/{id}/invoices. Коллекции: limit 1..100 default 20, offset >=0, sort allowlist, фильтры status/region_id по применимости, ответ {items,total,limit,offset}. Ошибки {code,message}; 400 validation, 401 auth, 403 forbidden, 404 missing, 409 conflict, 500 internal. JWT user ID/role, проверять disabled; password hash, не возвращать. Отчёты admin, даты from/to UTC, [from,to). Денежные суммы int64 копейки. Согласовать точные response schemas, SQL signatures и auth перед реализацией.
+# HTTP-контракт для ревью — Issue #7
+
+[OpenAPI 0.2](openapi.yaml) задаёт пути, методы, operationId, схемы, примеры,
+параметры, права и ответы. Это проект реализации для #8–#11, а не утверждение
+о готовности сервера. Исходные требования сохранены; заполнение пробелов отмечено
+в [списке решений R1–R5](contract-review.md). До совместного ревью эти предложения
+не считаются согласованными. SQL — [transactions.md](transactions.md), отчёты —
+[analytics.md](analytics.md). Схема БД этим изменением не меняется.
+
+## Формат и общие правила
+
+- JSON UTF-8. Объекты закрытые: неизвестные поля запрещены. Неизвестные,
+  повторяющиеся query-параметры, неподдерживаемые сортировки, неверный Content-Type,
+  некорректный JSON или тело у операции без requestBody: 400 `validation_error`.
+  Для тела нужен `application/json`. Пустое тело не заменяет обязательный `{}`.
+- Все ID — положительные int64. Денежные значения — int64 в копейках RUB,
+  без float и строк. Максимум 9223372036854775807; перед умножением/суммированием
+  SQL проверяет переполнение. Финансовый результат вне диапазона: 409 `amount_overflow`.
+  Проценты отчёта загрузки могут быть дробными. RAM/disk — MiB, CPU — vCPU.
+- Входные и выходные timestamp — RFC 3339 UTC с `Z`; другие смещения отклоняются.
+  SQL использует timestamptz, сессия UTC. Сутки = 24 часа, не календарный день.
+- Все GET-коллекции, включая отчёты: `{items,total,limit,offset}`. `limit` 1..100,
+  default 20; `offset` >=0, default 0. `total` — количество строк после фильтров
+  до LIMIT/OFFSET. Для большого offset возвращаются `items: []` и настоящий total.
+  Данные и count читаются одним SQL snapshot (один запрос или READ ONLY REPEATABLE READ).
+- `sort` — ровно одно значение enum своей операции; `-` означает DESC.
+  При равенстве — ID строки ASC, даже при сортировке DESC; у revenue — month ASC,
+  region_id ASC. NULLS LAST в обоих направлениях. Фильтры сочетаются через AND.
+  Отсутствующий ID в фильтре даёт пустой результат; неизвестное значение enum — 400.
+  Allowlist и default каждой коллекции перечислены прямо в OpenAPI. Динамические
+  имена столбцов нельзя подставлять из пользовательского ввода.
+- GET не имеет побочных действий. POST возвращает результат после COMMIT.
+  Обязательный Idempotency-Key UUID для rent/extend/topup; точный протокол ниже
+  и в transactions.md. Все примеры синтетические, токен login не является рабочим.
+- Внутренние password_hash, request fingerprints, SQLSTATE, стеки, SQL и служебная
+  таблица идемпотентности никогда не включаются в ответы. Password — только вход.
+
+## JWT и авторизация (предложение R1)
+
+`POST /api/v1/auth/login` принимает email/password; email нормализуется trim +
+lowercase. Пароль не trim/normalize. Для создания/смены пароля — 12..72 символа
+и не более 72 байт UTF-8, непустой для login (1..72 символа и <=72 байт).
+Способ хеширования и секреты остаются ответственностью реализации auth; plaintext
+не хранится и не логируется. Новых возможностей регистрации, refresh/logout,
+сброса паролей, внешнего auth не вводится.
+
+Ответ: `{access_token,token_type:"Bearer",expires_in:3600,expires_at}`.
+JWT подписан HS256 выделенным секретом окружения длиной минимум 32 случайных байта.
+Allowlist алгоритма только HS256, никакого `none` и выбора алгоритма из заголовка.
+Обязательные claims: `sub` — строка положительного ID, `role` — user/admin,
+`iat`, `exp` — целые NumericDate; `exp=iat+3600`. Проверять подпись, форму claims,
+`iat<=now`, `now<exp`; clock skew = 0. Пример JWT в OpenAPI только иллюстрация.
+Это одно приложение; iss/aud, refresh tokens и token store не добавляются.
+
+На каждом защищённом запросе читать пользователя по sub: отсутствующий — 401
+`unauthorized`, disabled — 403 `user_disabled`. Роль должна совпадать с текущей
+ролью в БД, иначе 401 `unauthorized` и новый login. Решение о доступе принимает
+актуальная роль БД. Смена пароля не отзывает уже выданные токены (живут до exp);
+деактивация и смена роли действуют на следующий запрос. Незавершённые операции
+сериализуются с disable через SQL-блокировку пользователя.
+
+Login для неизвестного email и неверного пароля имеет одинаковые 401
+`invalid_credentials`; disabled проверяется после проверки пароля и даёт 403
+`user_disabled`. Отсутствие токена/просрочка/невалидность — 401 `unauthorized`.
+Проверка роли прежде поиска админского ресурса: user получает 403 `forbidden`.
+
+`admin/user` означает обе роли, но только собственные VPS/кошелёк/счета.
+Владелец берётся из JWT, никакого user_id в rent/extend/terminate. Чужой VPS
+равнозначен отсутствующему: 404 `not_found`, в том числе у admin. Admin может
+пополнять чужой кошелёк только через отдельный admin endpoint. Все восемь отчётов
+и maintenance доступны только admin. SQL повторно обеспечивает ownership и
+бизнес-предусловия; HTTP-проверки их не заменяют.
+
+## CRUD и история (предложение R2)
+
+Создание user и пустого wallet атомарно. User email уникален после нормализации;
+роль задаётся явно. `DELETE users/{id}` устанавливает disabled_at, повтор — 204.
+`PATCH {disabled:false}` снимает disabled_at; true устанавливает только если его
+ещё нет. Запрет на изменение последнего администратора не добавляется в продукт.
+
+PATCH — частичное обновление `application/json`: пропущенные поля не изменяются,
+пустой объект — 400. null запрещён, кроме `Price.valid_to`, где он означает
+открытую правую границу. Все переданные изменения применяются атомарно или целиком
+откатываются. Массивы PATCH и JSON Patch/Merge Patch не поддерживаются.
+
+| Сущность | Изменяемые поля и ограничения | DELETE |
+|---|---|---|
+| users | email, password, role, disabled | Деактивация, история сохраняется |
+| regions | name, enabled; code неизменяем | enabled=false |
+| nodes | name, enabled, total_cpu/total_ram_mib/total_disk_mib; region_id неизменяем; capacity >= used | enabled=false |
+| plans | enabled, cpu/ram_mib/disk_mib; ресурсы неизменяемы после любого использования, включая terminated; code неизменяем | enabled=false |
+| prices | daily_price_minor, valid_from, valid_to по правилам ниже; plan_id неизменяем | Только будущая, неиспользованная запись; иначе 409 history_conflict |
+| instances | Только name, включая terminated | DELETE отсутствует; POST terminate |
+
+У деактивации каталога нет каскадного завершения VPS или удаления истории.
+Новые аренды требуют enabled region/plan/node. Продление существующей активной
+неистёкшей аренды допускается после деактивации каталога, но требует текущей цены.
+Пользователь видит только enabled regions/plans, а prices — enabled тарифов.
+`enabled=false` у user — 403 forbidden. Для чтения элемента скрытая запись — 404.
+Admin по умолчанию видит и отключённые записи. User по умолчанию видит текущие
+цены; явный as_of разрешает просмотр цен enabled тарифов на указанный момент.
+Admin без as_of получает всю историю цен. Отчёт price-history остаётся admin-only.
+
+Интервалы цен [valid_from,valid_to), NULL = бесконечность; valid_to > valid_from.
+Пересечения одного тарифа — 409 `price_overlap`. Время проверки — после блокировки
+тарифа. Создавать можно цену с valid_from >= времени операции. Будущую цену без
+счетов можно изменить/удалить. Для уже начавшейся цены неизменяемы сумма и начало;
+можно только сократить valid_to до будущего момента строго после valid_from,
+не расширять и не переоткрывать интервал. Это позволяет закрыть текущую цену и
+отдельным POST создать следующую с тем же будущим valid_from. Если POST не удался,
+admin может повторить его до начала интервала; автоматической ротации API нет.
+Счета ссылаются на использованную цену, хранят снимок суммы и не меняются при
+сокращении её интервала: valid_to ограничивает момент продажи, не оплаченный период.
+Прошлые интервалы не переписываются. Seed может содержать исторические цены,
+ограничение на создание относится к административному HTTP CRUD.
+
+Изменение used_* запрещено через CRUD. Ресурсы изменяют только атомарные SQL-функции.
+Удаление invoices/ledger/rentals/events не предоставляется. Для узла изменение
+capacity блокирует node_resources и проверяет все три измерения. Табличные имена
+`total_ram/total_disk` отображаются в HTTP `total_ram_mib/total_disk_mib` без миграции.
+
+## Ошибки и бизнес-операции
+
+Форма всегда `{code,message}`. Клиент ветвится по code, message — безопасный текст,
+не стабильный идентификатор. При нескольких ошибках приоритет: синтаксис запроса,
+аутентификация, роль/ownership, проверка идемпотентности, бизнес-предусловия.
+В частности, уже отключённый пользователь не получает старый результат повтором.
+
+| HTTP | Стабильные коды |
+|---|---|
+| 400 | validation_error |
+| 401 | unauthorized, invalid_credentials (только login) |
+| 403 | forbidden, user_disabled |
+| 404 | not_found |
+| 409 | email_conflict, code_conflict, name_conflict, history_conflict, price_overlap, price_unavailable, catalog_disabled, insufficient_funds, insufficient_resources, rental_not_active, rental_expired, idempotency_conflict, amount_overflow, capacity_conflict, refresh_in_progress |
+| 500 | internal_error |
+| 503 | database_unavailable, transaction_retry_exhausted |
+
+Применимость 409 сужена описаниями операций OpenAPI. Неизвестный constraint/SQLSTATE
+не угадывается как бизнес-ошибка: 500. Ни тело ошибки, ни message не содержат SQL.
+Readiness возвращает 503 в той же форме; существующая stub-реализация пока отличается.
+
+Rent: 201 `{instance,invoice,wallet}`. Extend: 200 той же формы. Topup: 200
+`{transaction,wallet}`. Значения — состояние сразу после этой операции; повтор
+возвращает **тот же снимок**, а не актуальные balance/name/ends_at. Для актуального
+состояния служат GET. Terminate: 200 Instance; повтор возвращает текущий terminated
+Instance, без повторного освобождения/события. Отсутствующий объект — 404.
+
+После потери ответа или неоднозначного COMMIT клиент повторяет rent/extend/topup
+с тем же ключом и payload. Другой ключ означает новую операцию. Для повторного
+terminate ключ не нужен. SQL-контракт и конкурентное поведение — transactions.md.
