@@ -20,7 +20,7 @@ PREPARE revenue(timestamptz, timestamptz, bigint, bigint, integer, bigint) AS
 WITH sales AS (
     SELECT n.region_id, date_trunc('month', inv.created_at AT TIME ZONE 'UTC')::date AS month,
            inv.total_minor
-    FROM public.invoices inv
+    FROM public.v_invoices inv
     JOIN public.rentals r ON r.id = inv.rental_id
     JOIN public.instances i ON i.id = r.instance_id
     JOIN public.compute_nodes n ON n.id = i.node_id
@@ -58,7 +58,7 @@ FROM public.users u
 WHERE ($1 IS NULL OR (u.disabled_at IS NOT NULL) = $1)
   AND NOT EXISTS (
       SELECT 1 FROM public.instances i
-      WHERE i.user_id = u.id AND i.status = 'active'
+      WHERE i.user_id = u.id AND i.terminated_at IS NULL
   )
 ORDER BY u.id
 LIMIT $2 OFFSET $3;
@@ -76,7 +76,7 @@ LIMIT $5 OFFSET $6;
 PREPARE user_spend(timestamptz, timestamptz, bigint, integer, bigint) AS
 WITH spending AS (
     SELECT u.id, u.email, COUNT(*) AS invoice_count, SUM(inv.total_minor) AS spend_minor
-    FROM public.invoices inv
+    FROM public.v_invoices inv
     JOIN public.rentals r ON r.id = inv.rental_id
     JOIN public.instances i ON i.id = r.instance_id
     JOIN public.users u ON u.id = i.user_id

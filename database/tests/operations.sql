@@ -59,7 +59,9 @@ BEGIN
     END IF;
 
     SELECT result INTO STRICT deposit FROM public.topup_wallet(30001, topup_id, 30002, 5000) WHERE NOT replayed;
-    IF deposit #>> '{wallet,balance_minor}' IS DISTINCT FROM '5000' OR (deposit->'transaction') ? 'request_id' THEN
+    IF deposit #>> '{wallet,balance_minor}' IS DISTINCT FROM '5000'
+       OR deposit #>> '{transaction,kind}' IS DISTINCT FROM 'topup'
+       OR (deposit->'transaction') ? 'request_id' THEN
         RAISE EXCEPTION 'topup result';
     END IF;
     BEGIN
@@ -71,7 +73,12 @@ BEGIN
     FROM public.rent_instance(30002, rent_id, 30001, 30001, 'vps', 2) WHERE NOT replayed;
     vm := (initial #>> '{instance,id}')::bigint;
     IF initial #>> '{wallet,balance_minor}' IS DISTINCT FROM '3000'
+       OR initial #>> '{instance,status}' IS DISTINCT FROM 'active'
+       OR initial #>> '{invoice,daily_price_minor}' IS DISTINCT FROM '1000'
        OR initial #>> '{invoice,total_minor}' IS DISTINCT FROM '2000'
+       OR initial #>> '{invoice,period_end}' IS DISTINCT FROM initial #>> '{instance,rental,ends_at}'
+       OR NOT EXISTS (SELECT FROM public.v_wallet_transactions
+                      WHERE kind = 'charge' AND amount_minor = -2000 AND request_id = rent_id)
        OR initial #>> '{instance,rental,starts_at}' IS DISTINCT FROM initial #>> '{invoice,created_at}'
        OR NOT (initial #>> '{invoice,created_at}') LIKE '%Z'
        OR (initial->'invoice') ? 'request_id' THEN
@@ -163,11 +170,11 @@ END;
 $$;
 
 -- Истёкшие VPS, в том числе у отключённого владельца.
-INSERT INTO public.instances (id, user_id, node_id, plan_id, name, status, created_at)
-VALUES (31001, 30002, 30001, 30002, 'one', 'active', now() - interval '2 days'),
-       (31002, 30003, 30001, 30002, 'two', 'active', now() - interval '2 days');
+INSERT INTO public.instances (id, user_id, node_id, plan_id, name, created_at)
+VALUES (31001, 30002, 30001, 30002, 'one', now() - interval '2 days'),
+       (31002, 30003, 30001, 30002, 'two', now() - interval '2 days');
 INSERT INTO public.rentals (instance_id, starts_at, ends_at)
-SELECT id, created_at, now() - interval '1 day' FROM public.instances WHERE status = 'active';
+SELECT id, created_at, now() - interval '1 day' FROM public.instances WHERE terminated_at IS NULL;
 UPDATE public.node_resources SET used_cpu = 2, used_ram = 1024, used_disk = 2048;
 SET LOCAL ROLE vps_app;
 DO $$

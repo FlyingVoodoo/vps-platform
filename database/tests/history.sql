@@ -83,6 +83,11 @@ BEGIN
     EXCEPTION WHEN SQLSTATE 'P1014' THEN NULL;
     END;
     UPDATE public.plan_prices SET daily_price_minor = 1200 WHERE id = future_id;
+    IF NOT EXISTS (SELECT FROM public.v_invoices
+                   WHERE plan_price_id = 40001 AND daily_price_minor = 1000 AND total_minor = 3000
+                     AND period_end = period_start + interval '72 hours') THEN
+        RAISE EXCEPTION 'a new price changed an existing invoice';
+    END IF;
     DELETE FROM public.plan_prices WHERE id = future_id;
 END;
 $$;
@@ -92,7 +97,11 @@ UPDATE public.instances SET name = 'rolled-back' WHERE user_id = 40001;
 ROLLBACK TO before_rename;
 SET LOCAL ROLE vps_owner;
 
+SET CONSTRAINTS invoice_charge IMMEDIATE;
+SET CONSTRAINTS invoice_charge DEFERRED;
 DO $$
+DECLARE
+    failed_constraint text;
 BEGIN
     IF (SELECT count(*) FROM public.audit_log WHERE entity = 'instances') <> 2
        OR NOT EXISTS (
@@ -100,9 +109,9 @@ BEGIN
            JOIN public.audit_log b USING (entity, entity_id)
            JOIN public.instances i ON i.id = a.entity_id
            WHERE a.entity = 'instances' AND i.user_id = 40001
-             AND a.operation = 'INSERT' AND a.old_data IS NULL AND a.new_data->>'status' = 'active'
+             AND a.operation = 'INSERT' AND a.old_data IS NULL AND a.new_data->'terminated_at' = 'null'::jsonb
              AND b.operation = 'UPDATE' AND b.old_data = a.new_data AND b.new_data = to_jsonb(i)
-             AND b.new_data->>'status' = 'terminated' AND b.changed_at >= a.changed_at
+             AND b.new_data->>'terminated_at' IS NOT NULL AND b.changed_at >= a.changed_at
        ) THEN
         RAISE EXCEPTION 'unexpected instance audit or rollback';
     END IF;
@@ -121,7 +130,30 @@ BEGIN
         RAISE EXCEPTION 'unexpected price audit';
     END IF;
     BEGIN
-        UPDATE public.invoices SET daily_price_minor = 999 WHERE plan_price_id = 40001;
+        INSERT INTO public.invoices (rental_id, plan_price_id, period_start, days, request_id)
+        SELECT id, 40001, ends_at, 1, gen_random_uuid() FROM public.rentals;
+        SET CONSTRAINTS invoice_charge IMMEDIATE;
+        RAISE EXCEPTION 'invoice without charge accepted';
+    EXCEPTION WHEN check_violation THEN
+        GET STACKED DIAGNOSTICS failed_constraint = CONSTRAINT_NAME;
+        IF failed_constraint <> 'invoice_charge' THEN RAISE; END IF;
+    END;
+    BEGIN
+        WITH bill AS (
+            INSERT INTO public.invoices (rental_id, plan_price_id, period_start, days, request_id)
+            SELECT id, 40001, ends_at, 1, gen_random_uuid() FROM public.rentals
+            RETURNING id, request_id
+        )
+        INSERT INTO public.wallet_transactions (user_id, amount_minor, invoice_id, request_id, created_at)
+        SELECT 40001, -1, id, request_id, now() FROM bill;
+        SET CONSTRAINTS invoice_charge IMMEDIATE;
+        RAISE EXCEPTION 'wrong charge accepted';
+    EXCEPTION WHEN check_violation THEN
+        GET STACKED DIAGNOSTICS failed_constraint = CONSTRAINT_NAME;
+        IF failed_constraint <> 'invoice_charge' THEN RAISE; END IF;
+    END;
+    BEGIN
+        UPDATE public.invoices SET days = 1 WHERE plan_price_id = 40001;
         RAISE EXCEPTION 'invoice update accepted';
     EXCEPTION WHEN SQLSTATE 'P1014' THEN NULL;
     END;
@@ -131,7 +163,7 @@ BEGIN
     EXCEPTION WHEN SQLSTATE 'P1014' THEN NULL;
     END;
     BEGIN
-        UPDATE public.wallet_transactions SET amount_minor = -1 WHERE user_id = 40001 AND kind = 'charge';
+        UPDATE public.wallet_transactions SET amount_minor = -1 WHERE user_id = 40001 AND invoice_id IS NOT NULL;
         RAISE EXCEPTION 'ledger update accepted';
     EXCEPTION WHEN SQLSTATE 'P1014' THEN NULL;
     END;
