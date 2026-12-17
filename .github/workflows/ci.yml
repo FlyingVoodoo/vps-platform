@@ -17,7 +17,10 @@ jobs:
       - run: test -z "$(gofmt -l backend)"
       - run: make test
       - run: make config
-      - run: cp .env.example .env && docker compose up --build -d
+      - run: |
+          cp .env.example .env
+          export JWT_SECRET="$(openssl rand -base64 32)"
+          docker compose up --build -d
       - run: curl --fail --retry 15 --retry-connrefused --retry-delay 2 http://localhost:8080/healthz
       - if: always()
         run: docker compose logs && docker compose down -v
