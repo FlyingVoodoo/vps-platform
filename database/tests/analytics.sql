@@ -34,29 +34,24 @@ $$;
 CREATE TEMP TABLE before_refresh AS TABLE public.mv_refresh_state;
 
 SET LOCAL ROLE vps_owner;
-INSERT INTO public.instances (id, user_id, node_id, plan_id, name, status, created_at, terminated_at) VALUES
-    (50001, 50002, 50001, 50001, 'a', 'active', '2025-02-01', NULL),
-    (50002, 50003, 50001, 50002, 'b', 'terminated', '2025-02-02', '2025-02-03');
+INSERT INTO public.instances (id, user_id, node_id, plan_id, name, created_at, terminated_at) VALUES
+    (50001, 50002, 50001, 50001, 'a', '2025-02-01', NULL),
+    (50002, 50003, 50001, 50002, 'b', '2025-02-02', '2025-02-03');
 INSERT INTO public.rentals (id, instance_id, starts_at, ends_at, closed_at) VALUES
     (50001, 50001, '2025-02-01', '2025-02-04', NULL),
     (50002, 50002, '2025-02-02', '2025-02-03', '2025-02-03');
-INSERT INTO public.invoices (id, rental_id, plan_price_id, period_start, period_end,
-                             daily_price_minor, days, total_minor, request_id, created_at) VALUES
-    (50001, 50001, 50002, '2025-02-01', '2025-02-02', 1000, 1, 1000,
-     '05000000-0000-4000-8000-000000000001', '2025-02-01'),
-    (50002, 50001, 50002, '2025-02-02', '2025-02-04', 1000, 2, 2000,
-     '05000000-0000-4000-8000-000000000002', '2025-02-01 23:00'),
-    (50003, 50002, 50003, '2025-02-02', '2025-02-03', 1500, 1, 1500,
-     '05000000-0000-4000-8000-000000000003', '2025-02-02');
-INSERT INTO public.wallet_transactions (user_id, amount_minor, kind, request_id, created_at) VALUES
-    (50002, 3000, 'topup', '05000000-0000-4000-8000-000000000004', '2025-01-31'),
-    (50003, 1500, 'topup', '05000000-0000-4000-8000-000000000005', '2025-01-31');
-INSERT INTO public.wallet_transactions (user_id, amount_minor, kind, invoice_id, request_id, created_at)
-SELECT i.user_id, -inv.total_minor, 'charge', inv.id, inv.request_id, inv.created_at
-FROM public.invoices inv
-JOIN public.rentals r ON r.id = inv.rental_id
-JOIN public.instances i ON i.id = r.instance_id;
+INSERT INTO public.invoices (id, rental_id, plan_price_id, period_start, days, request_id) VALUES
+    (50001, 50001, 50002, '2025-02-01', 1, '05000000-0000-4000-8000-000000000001'),
+    (50002, 50001, 50002, '2025-02-02', 2, '05000000-0000-4000-8000-000000000002'),
+    (50003, 50002, 50003, '2025-02-02', 1, '05000000-0000-4000-8000-000000000003');
+INSERT INTO public.wallet_transactions (user_id, amount_minor, invoice_id, request_id, created_at) VALUES
+    (50002, 3000, NULL, '05000000-0000-4000-8000-000000000004', '2025-01-31'),
+    (50003, 1500, NULL, '05000000-0000-4000-8000-000000000005', '2025-01-31'),
+    (50002, -1000, 50001, '05000000-0000-4000-8000-000000000001', '2025-02-01'),
+    (50002, -2000, 50002, '05000000-0000-4000-8000-000000000002', '2025-02-01 23:00'),
+    (50003, -1500, 50003, '05000000-0000-4000-8000-000000000003', '2025-02-02');
 
+SET CONSTRAINTS invoice_charge IMMEDIATE;
 SET LOCAL ROLE vps_app;
 SET LOCAL timezone = 'America/Los_Angeles';
 \ir ../queries/reports.sql
