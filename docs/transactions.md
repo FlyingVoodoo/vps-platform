@@ -65,14 +65,14 @@ role=admin, остальные требуют ownership по actor_id даже �
 |---|---|---|---|
 | rent_instance | Регион/тариф существуют и enabled; узел enabled в регионе, хватает всех ресурсов; текущая цена; баланс >= price*days | Выбор узла, резерв used_*, instance active, rental, оплаченный invoice, отрицательный charge, списание wallet, created event, idempotency result | Один instance/rental/invoice/charge/event; баланс >=0; ресурсы <= total; ends_at=starts_at+days*24h |
 | extend_rental | Свой instance active, closed_at NULL, ends_at>t_op, текущая цена, хватает денег | invoice [старый ends_at, новый ends_at), charge, баланс, ends_at, extended event, idempotency result | Тот же rental и ресурсы, ends_at увеличен ровно на days*24h, один новый invoice/charge |
-| terminate_instance | Свой instance существует; active или уже terminated | Только при active: status/terminated_at, rental.closed_at, used_* минус ресурсы тарифа, один terminated event | Ресурсы освобождены ровно один раз; баланс/оплаченные invoices не меняются; повтор не создаёт event |
+| terminate_instance | Свой instance существует; active или уже terminated | При активной аренде меняются instances.terminated_at, rental.closed_at, used_* минус ресурсы тарифа, один terminated event | Ресурсы освобождены ровно один раз; баланс/оплаченные invoices не меняются; повтор не создаёт event |
 | topup_wallet | Actor admin; получатель существует с wallet, может быть disabled; сумма >0 и итог не переполняет bigint | Положительный topup ledger, увеличение balance, idempotency result | Один ledger; баланс увеличен ровно на amount; invoice не создаётся |
 
 `t_op` фиксируется через clock_timestamp() **после ожидания блокировок**, перед
 проверкой срока и цены. Период цены содержит t_op по [valid_from,valid_to).
 Продление неистёкшего VPS допускается при disabled каталоге. starts_at нового
-rental и created_at его invoice/ledger/event равны t_op; при extend новые
-created_at=t_op, period_start=старый ends_at. Завершение устанавливает
+rental, время списания и события равны t_op. В `v_invoices` значение created_at
+берётся из списания. При extend created_at=t_op, period_start=старый ends_at. Завершение устанавливает
 terminated_at=closed_at=t_op, не переписывает оплаченный ends_at. SQL проверяет
 умножение и сложение на numeric до приведения к bigint, а не допускает wraparound.
 Баланс/ресурсы и ledger сверяемы; один charge на invoice, оплаченные счета неизменяемы.
