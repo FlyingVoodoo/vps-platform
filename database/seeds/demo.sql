@@ -76,9 +76,9 @@ WITH starts AS (
                 ELSE started + interval '30 days' END AS closed
     FROM starts
 )
-INSERT INTO public.instances (user_id, node_id, plan_id, name, status, created_at, terminated_at)
+INSERT INTO public.instances (user_id, node_id, plan_id, name, created_at, terminated_at)
 SELECT 2 + (n - 1) % 119, 1 + (n - 1) % 4, 1 + (n - 1) % 3, 'demo-vps-' || n,
-       CASE WHEN closed IS NULL THEN 'active' ELSE 'terminated' END, started, closed
+       started, closed
 FROM leases
 ORDER BY n;
 
@@ -87,6 +87,12 @@ SELECT id, created_at,
        created_at + CASE WHEN id % 5 = 0 THEN interval '395 days' ELSE interval '30 days' END,
        terminated_at
 FROM public.instances
+ORDER BY id;
+
+INSERT INTO public.wallet_transactions (user_id, amount_minor, request_id, created_at)
+SELECT id, 1000000, md5('demo-topup-' || id)::uuid, '2026-01-01 01:00'
+FROM public.users
+WHERE id BETWEEN 2 AND 120
 ORDER BY id;
 
 -- Продление куплено на 14-й день. Цена выбирается на момент покупки,
@@ -98,30 +104,25 @@ WITH sales AS (
     SELECT id, instance_id, starts_at + interval '14 days', starts_at + interval '30 days', 365
     FROM public.rentals
     WHERE ends_at > starts_at + interval '30 days'
+), priced AS (
+    SELECT s.*, i.user_id, p.id AS plan_price_id, p.daily_price_minor,
+           md5('demo-invoice-' || s.id || '-' || s.days)::uuid AS request_id
+    FROM sales s
+    JOIN public.instances i ON i.id = s.instance_id
+    JOIN public.plan_prices p ON p.plan_id = i.plan_id
+        AND tstzrange(p.valid_from, p.valid_to, '[)') @> s.sold_at
+), bills AS (
+    INSERT INTO public.invoices (rental_id, plan_price_id, period_start, days, request_id)
+    SELECT id, plan_price_id, period_start, days, request_id
+    FROM priced
+    ORDER BY sold_at, id
+    RETURNING id, request_id
 )
-INSERT INTO public.invoices (rental_id, plan_price_id, period_start, period_end,
-                             daily_price_minor, days, total_minor, request_id, created_at)
-SELECT s.id, p.id, s.period_start, s.period_start + s.days * interval '24 hours',
-       p.daily_price_minor, s.days, p.daily_price_minor * s.days,
-       md5('demo-invoice-' || s.id || '-' || s.days)::uuid, s.sold_at
-FROM sales s
-JOIN public.instances i ON i.id = s.instance_id
-JOIN public.plan_prices p ON p.plan_id = i.plan_id
-    AND tstzrange(p.valid_from, p.valid_to, '[)') @> s.sold_at
-ORDER BY s.sold_at, s.id;
-
-INSERT INTO public.wallet_transactions (user_id, amount_minor, kind, request_id, created_at)
-SELECT id, 1000000, 'topup', md5('demo-topup-' || id)::uuid, '2026-01-01 01:00'
-FROM public.users
-WHERE id BETWEEN 2 AND 120
-ORDER BY id;
-
-INSERT INTO public.wallet_transactions (user_id, amount_minor, kind, invoice_id, request_id, created_at)
-SELECT i.user_id, -v.total_minor, 'charge', v.id, v.request_id, v.created_at
-FROM public.invoices v
-JOIN public.rentals r ON r.id = v.rental_id
-JOIN public.instances i ON i.id = r.instance_id
-ORDER BY v.id;
+INSERT INTO public.wallet_transactions (user_id, amount_minor, invoice_id, request_id, created_at)
+SELECT p.user_id, -p.daily_price_minor * p.days, b.id, b.request_id, p.sold_at
+FROM bills b
+JOIN priced p ON p.request_id = b.request_id
+ORDER BY b.id;
 
 UPDATE public.wallets w
 SET balance_minor = t.balance
@@ -131,18 +132,18 @@ WHERE t.user_id = w.user_id;
 INSERT INTO public.instance_events (instance_id, kind, created_at, details)
 SELECT r.instance_id, CASE WHEN v.period_start = r.starts_at THEN 'created' ELSE 'extended' END,
        v.created_at, jsonb_build_object('invoice_id', v.id)
-FROM public.invoices v
+FROM public.v_invoices v
 JOIN public.rentals r ON r.id = v.rental_id
 UNION ALL
 SELECT id, 'terminated', terminated_at, '{}'::jsonb
-FROM public.instances WHERE status = 'terminated'
+FROM public.instances WHERE terminated_at IS NOT NULL
 ORDER BY created_at, instance_id;
 
 INSERT INTO public.node_resources (node_id, total_cpu, total_ram, total_disk, used_cpu, used_ram, used_disk)
 SELECT n.id, 256, 512 * 1024, 4096 * 1024,
        COALESCE(SUM(p.cpu), 0), COALESCE(SUM(p.ram_mib), 0), COALESCE(SUM(p.disk_mib), 0)
 FROM public.compute_nodes n
-LEFT JOIN public.instances i ON i.node_id = n.id AND i.status = 'active'
+LEFT JOIN public.instances i ON i.node_id = n.id AND i.terminated_at IS NULL
 LEFT JOIN public.plans p ON p.id = i.plan_id
 GROUP BY n.id;
 COMMIT;
