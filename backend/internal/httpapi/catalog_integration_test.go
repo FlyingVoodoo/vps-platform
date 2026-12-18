@@ -109,7 +109,15 @@ func TestPostgresCatalog(t *testing.T) {
 	call(a, "PATCH", "plans/"+pid, `{"cpu":2}`, 200, "")
 	exec("RESET ROLE")
 	exec("UPDATE public.node_resources SET used_cpu=4 WHERE node_id=$1", nid)
-	exec(`INSERT INTO public.instances(user_id,node_id,plan_id,name,status,created_at,terminated_at) VALUES($1,$2,$3,'demo','terminated',now(),now())`, uid, nid, pid)
+	var normalized bool
+	if err := tx.QueryRow(ctx, "SELECT to_regclass('public.v_instances') IS NOT NULL").Scan(&normalized); err != nil {
+		t.Fatal(err)
+	}
+	if normalized {
+		exec(`INSERT INTO public.instances(user_id,node_id,plan_id,name,created_at,terminated_at) VALUES($1,$2,$3,'demo',now(),now())`, uid, nid, pid)
+	} else {
+		exec(`INSERT INTO public.instances(user_id,node_id,plan_id,name,status,created_at,terminated_at) VALUES($1,$2,$3,'demo','terminated',now(),now())`, uid, nid, pid)
+	}
 	exec(`INSERT INTO public.plan_prices(plan_id,daily_price_minor,valid_from) VALUES($1,10,now()-interval '1 day')`, pid)
 	exec("SET LOCAL ROLE vps_app")
 	call(a, "PATCH", "nodes/"+nid, `{"name":"rollback","total_cpu":3}`, 409, "capacity_conflict")

@@ -116,7 +116,7 @@ func catalogHandler(store database.Catalog, timeout time.Duration) http.HandlerF
 			result, err = store.Write(ctx, actor.ID, req.resource, req.id, req.body.Changes, r.Method == "DELETE")
 		}
 		if err != nil {
-			catalogError(w, err)
+			databaseError(w, err)
 			return
 		}
 		switch r.Method {
@@ -130,11 +130,13 @@ func catalogHandler(store database.Catalog, timeout time.Duration) http.HandlerF
 	}
 }
 
-func catalogError(w http.ResponseWriter, err error) {
+func databaseError(w http.ResponseWriter, err error) {
 	var conflict database.Conflict
 	switch {
 	case errors.As(err, &conflict):
 		writeError(w, 409, string(conflict))
+	case errors.Is(err, database.ErrForbidden):
+		writeError(w, 403, "forbidden")
 	case errors.Is(err, database.ErrInvalid):
 		writeError(w, 400, "validation_error")
 	case errors.Is(err, database.ErrRetry):

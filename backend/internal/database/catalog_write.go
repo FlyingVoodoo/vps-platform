@@ -32,6 +32,7 @@ const (
 	capacity Conflict = "capacity_conflict"
 )
 
+var ErrForbidden = errors.New("forbidden")
 var ErrInvalid = errors.New("validation_error")
 var ErrRetry = errors.New("transaction_retry_exhausted")
 
@@ -60,6 +61,14 @@ func writeFailure(err error) error {
 			return ErrInvalid
 		case "P1002":
 			return auth.ErrNotFound
+		case "P1003":
+			return auth.ErrDisabled
+		case "P1004":
+			return ErrForbidden
+		case "P1012":
+			return Conflict("amount_overflow")
+		case "P1013":
+			return Conflict("refresh_in_progress")
 		case "P1014":
 			return history
 		case "P1015":
@@ -82,32 +91,44 @@ func (c Catalog) Write(ctx context.Context, actor int64, resource string, id int
 		enabled, disabled := false, true
 		v = Changes{Enabled: &enabled, Disabled: &disabled}
 	}
-	var result json.RawMessage
+	return runWrite(ctx, c.DB, func(tx pgx.Tx) (json.RawMessage, error) {
+		if err := lockAdmin(ctx, tx, actor, resource, id); err != nil {
+			return nil, err
+		}
+		var key int64
+		var err error
+		switch resource {
+		case "users":
+			key, err = writeUser(ctx, tx, id, v)
+		case "regions":
+			key, err = writeRegion(ctx, tx, id, v)
+		case "nodes":
+			key, err = writeNode(ctx, tx, id, v)
+		case "plans":
+			key, err = writePlan(ctx, tx, id, v)
+		case "prices":
+			key, err = writePrice(ctx, tx, id, v, remove)
+		default:
+			return nil, ErrInvalid
+		}
+		if err != nil || remove {
+			return nil, err
+		}
+		return readOne(ctx, tx, resource, key, true)
+	})
+}
+
+// Retry the whole transaction only on explicit serialization/deadlock errors,
+// including errors returned by COMMIT. Never publish an uncommitted result.
+func runWrite(ctx context.Context, db CatalogDB, fn func(pgx.Tx) (json.RawMessage, error)) (json.RawMessage, error) {
 	for attempt := 0; ; attempt++ {
-		err := pgx.BeginFunc(ctx, c.DB, func(tx pgx.Tx) error {
-			if err := lockAdmin(ctx, tx, actor, resource, id); err != nil {
-				return err
-			}
-			var key int64
+		if ctx.Err() != nil {
+			return nil, auth.ErrUnavailable
+		}
+		var result json.RawMessage
+		err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 			var err error
-			switch resource {
-			case "users":
-				key, err = writeUser(ctx, tx, id, v)
-			case "regions":
-				key, err = writeRegion(ctx, tx, id, v)
-			case "nodes":
-				key, err = writeNode(ctx, tx, id, v)
-			case "plans":
-				key, err = writePlan(ctx, tx, id, v)
-			case "prices":
-				key, err = writePrice(ctx, tx, id, v, remove)
-			default:
-				return ErrInvalid
-			}
-			if err != nil || remove {
-				return err
-			}
-			result, err = readOne(ctx, tx, resource, key, true)
+			result, err = fn(tx)
 			return err
 		})
 		if err == nil {

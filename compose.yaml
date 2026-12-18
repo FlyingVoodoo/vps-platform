@@ -16,6 +16,8 @@ services:
       retries: 10
   api:
     build: ./backend
+    volumes:
+      - ./docs/openapi.yaml:/docs/openapi.yaml:ro
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgres://vps_app_login@db:5432/vps?sslmode=disable}
       JWT_SECRET: ${JWT_SECRET:-}

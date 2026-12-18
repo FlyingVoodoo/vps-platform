@@ -2,7 +2,37 @@
 
 Реализованы `GET /healthz`, `GET /readyz`, `POST /api/v1/auth/login` и CRUD
 для `/api/v1/{users,regions,nodes,plans,prices}` по [OpenAPI](../docs/openapi.yaml).
-Аренда, биллинг и отчёты относятся к #10–#11.
+Аренда и биллинг относятся к #10.
+
+## Аналитика и Swagger UI
+
+Для отчётов нужна схема после миграции 006 из PR #32 (Issue #5).
+До слияния используйте каталог миграций ветки `5-db-analytics` на выделенной БД.
+Роль приложения — `vps_app`. Миграции и права этот backend не меняет.
+
+Откройте [Swagger UI](http://localhost:8080/swagger/) и в **Authorize** вставьте
+значение `access_token` из login без префикса Bearer. Для запросов используется
+текущий адрес сервера. UI и [спецификация](http://localhost:8080/openapi.yaml)
+открыты без токена и показывают весь проектный контракт, включая операции в разработке.
+Статика UI встроена в Go-бинарник. Compose монтирует `docs/openapi.yaml` только
+для чтения. При запуске без Compose используйте рабочий каталог backend или корень репозитория.
+
+Все восемь `GET /api/v1/reports/{name}` и
+`POST /api/v1/admin/maintenance/revenue/refresh` доступны только активному admin.
+Пример запроса за сутки UTC с исключённой правой границей
+
+```sh
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  'http://localhost:8080/api/v1/reports/revenue?from=2025-02-01T00:00:00Z&to=2025-02-02T00:00:00Z&min_sales=2'
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
+  http://localhost:8080/api/v1/admin/maintenance/revenue/refresh
+```
+
+[Список отчётов, фильтры и сортировки](../docs/analytics.md).
+Каждая страница и total вычисляются одним SQL-запросом. Доход за произвольный
+интервал читается из v_invoices. Refresh без тела и параметров синхронно
+обновляет полные месяцы в mv_monthly_revenue в REPEATABLE READ. При занятой
+блокировке возвращается 409 refresh_in_progress.
 
 ## Каталог и пользователи
 
@@ -81,4 +111,9 @@ TEST_DATABASE_URL="$TEST_ADMIN_DSN" go test -race -count=1 ./...
 TestPostgresAuth проверяет чтение под vps_app, login, ownership и актуализацию роли/disabled.
 TestPostgresCatalog проверяет HTTP CRUD под vps_app на чистой базе с миграциями
 001–002, в том числе откат частичного изменения узла и защиту истории цен.
-Без переменной оба теста пропускаются.
+TestPostgresReports требует пустую БД с миграциями 001–006 и два подключения.
+Он проверяет восемь отчётов, границы периода, суммы 3000 копеек, загрузку 25%,
+сортировку и окна до пагинации, конфликт refresh и соответствие ответа состоянию MV.
+Для выборочного запуска из backend выполните
+`go test -race -count=1 -run TestPostgresReports ./internal/httpapi` с TEST_DATABASE_URL.
+Без переменной интеграционные тесты пропускаются.
