@@ -45,7 +45,7 @@ func run() error {
 	}
 	authHTTP := httpapi.Auth{Service: service, Timeout: cfg.DBTimeout}
 	srv := &http.Server{
-		Addr: cfg.HTTPAddr, Handler: httpapi.NewRouter(pool, authHTTP, cfg.DBTimeout),
+		Addr: cfg.HTTPAddr, Handler: httpapi.NewRouter(pool, authHTTP, cfg.DBTimeout, database.Catalog{DB: pool}),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
 	}
