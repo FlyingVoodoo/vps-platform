@@ -29,6 +29,10 @@ func noInput(w http.ResponseWriter, r *http.Request) bool {
 		writeError(w, 400, "validation_error")
 		return false
 	}
+	return emptyBody(w, r)
+}
+
+func emptyBody(w http.ResponseWriter, r *http.Request) bool {
 	var b [1]byte
 	n, err := r.Body.Read(b[:])
 	if n != 0 || (err != nil && err != io.EOF) {

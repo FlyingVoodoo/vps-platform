@@ -4,12 +4,11 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/FlyingVoodoo/vps-platform/backend/internal/database"
 	"github.com/go-chi/chi/v5"
 )
 
-// NewRouter registers the endpoints delivered by #8. CRUD/business routes in
-// #9–#11 must use Auth.RequireUser and the appropriate role/ownership guards.
-func NewRouter(db Pinger, auth Auth, timeout time.Duration) chi.Router {
+func NewRouter(db Pinger, auth Auth, timeout time.Duration, catalog database.Catalog) chi.Router {
 	r := chi.NewRouter()
 	r.Use(recoverPanic)
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) { writeError(w, 404, "not_found") })
@@ -17,6 +16,7 @@ func NewRouter(db Pinger, auth Auth, timeout time.Duration) chi.Router {
 	r.Get("/healthz", health)
 	r.Get("/readyz", readiness(db, timeout))
 	r.Post("/api/v1/auth/login", auth.Login)
+	registerCatalog(r, auth, catalog, timeout)
 	return r
 }
 

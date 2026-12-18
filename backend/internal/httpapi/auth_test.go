@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/FlyingVoodoo/vps-platform/backend/internal/auth"
+	"github.com/FlyingVoodoo/vps-platform/backend/internal/database"
 )
 
 type fakeStore struct {
@@ -75,7 +76,7 @@ func assertCode(t *testing.T, w *httptest.ResponseRecorder, status int, code str
 
 func TestLogin(t *testing.T) {
 	a, store, tokens := authFixture(t)
-	router := NewRouter(pingFunc(func(context.Context) error { return nil }), a, time.Second)
+	router := NewRouter(pingFunc(func(context.Context) error { return nil }), a, time.Second, database.Catalog{})
 	for _, tc := range []struct {
 		name, body string
 		err        error
@@ -155,7 +156,7 @@ func TestLoginValidation(t *testing.T) {
 
 func TestAuthorizationAndOwnership(t *testing.T) {
 	a, store, tokens := authFixture(t)
-	router := NewRouter(pingFunc(func(context.Context) error { return nil }), a, time.Second)
+	router := NewRouter(pingFunc(func(context.Context) error { return nil }), a, time.Second, database.Catalog{})
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, found := CurrentUser(r.Context())
 		if !found || u.PasswordHash != "" {

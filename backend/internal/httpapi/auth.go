@@ -59,9 +59,7 @@ func (a Auth) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	normalized := auth.NormalizeEmail(*email)
-	address, err := mail.ParseAddress(normalized)
-	if err != nil || address.Address != normalized || !utf8.ValidString(normalized) ||
-		utf8.RuneCountInString(normalized) > 254 || strings.IndexFunc(normalized, unicode.IsSpace) >= 0 || !auth.ValidPassword(*password, false) {
+	if !validEmail(normalized) || !auth.ValidPassword(*password, false) {
 		writeError(w, 400, "validation_error")
 		return
 	}
@@ -149,4 +147,10 @@ func (a Auth) RequireInstanceOwner(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func validEmail(normalized string) bool {
+	address, err := mail.ParseAddress(normalized)
+	return err == nil && address.Address == normalized && utf8.ValidString(normalized) &&
+		utf8.RuneCountInString(normalized) <= 254 && strings.IndexFunc(normalized, unicode.IsSpace) < 0
 }
