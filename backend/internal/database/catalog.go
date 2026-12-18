@@ -19,11 +19,11 @@ type CatalogDB interface {
 type Catalog struct{ DB CatalogDB }
 
 type ListOptions struct {
-	Limit, Offset     int64
-	Sort, Role        string
-	Enabled, Disabled *bool
-	RegionID, PlanID  *int64
-	AsOf              *time.Time
+	Limit, Offset            int64
+	Sort, Role, Status, Kind string
+	Enabled, Disabled        *bool
+	RegionID, PlanID         *int64
+	AsOf                     *time.Time
 }
 
 // Keep projections explicit: users also contains credentials and internal fields.
@@ -50,7 +50,11 @@ var projections = map[string]projection{
 }
 
 func orderBy(resource, sort string) string {
-	for _, col := range strings.Fields(projections[resource].sorts) {
+	p, ok := projections[resource]
+	if !ok {
+		p = rentalViews[resource]
+	}
+	for _, col := range strings.Fields(p.sorts) {
 		if sort == col {
 			return col + " ASC NULLS LAST, id ASC"
 		}
@@ -91,16 +95,23 @@ func (c Catalog) Get(ctx context.Context, resource string, id int64, admin bool)
 }
 
 func (c Catalog) List(ctx context.Context, resource string, q ListOptions, admin bool) (json.RawMessage, error) {
-	p := projections[resource]
-	order := orderBy(resource, q.Sort)
+	return listPage(ctx, c.DB, projections[resource], q, orderBy(resource, q.Sort), visibility(resource, admin))
+}
+
+func listPage(ctx context.Context, db Queryer, p projection, q ListOptions, order, where string, extra ...any) (json.RawMessage, error) {
 	if order == "" {
 		return nil, errors.New("invalid sort")
 	}
-	args := []any{q.Limit, q.Offset}
-	where := visibility(resource, admin)
+	args := append([]any{q.Limit, q.Offset}, extra...)
 	filter := func(condition string, value any) {
 		args = append(args, value)
 		where += " AND " + fmt.Sprintf(condition, len(args))
+	}
+	if q.Status != "" {
+		filter("t.status=$%d", q.Status)
+	}
+	if q.Kind != "" {
+		filter("t.kind=$%d", q.Kind)
 	}
 	if q.Role != "" {
 		filter("t.role=$%d", q.Role)
@@ -126,6 +137,6 @@ func (c Catalog) List(ctx context.Context, resource string, q ListOptions, admin
  SELECT json_build_object('items',COALESCE((SELECT json_agg(page ORDER BY ` + order + `) FROM page),'[]'),
  'total',(SELECT count(*) FROM filtered),'limit',$1::bigint,'offset',$2::bigint)`
 	var result json.RawMessage
-	err := c.DB.QueryRow(ctx, sql, args...).Scan(&result)
+	err := db.QueryRow(ctx, sql, args...).Scan(&result)
 	return result, classify(err)
 }
