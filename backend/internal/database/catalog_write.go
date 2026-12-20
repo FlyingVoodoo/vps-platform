@@ -81,6 +81,8 @@ func writeFailure(err error) error {
 			return Conflict("idempotency_conflict")
 		case "P1012":
 			return Conflict("amount_overflow")
+		case "P1013":
+			return Conflict("refresh_in_progress")
 		case "P1014":
 			return history
 		case "P1015":

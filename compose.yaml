@@ -53,6 +53,8 @@ services:
     command: ["up"]
   api:
     build: ./backend
+    volumes:
+      - ./docs/openapi.yaml:/docs/openapi.yaml:ro
     environment:
       DATABASE_URL: "host=db port=5432 user=vps_app_login password=${APP_PASSWORD:?set APP_PASSWORD} dbname=${POSTGRES_DB} sslmode=disable"
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}

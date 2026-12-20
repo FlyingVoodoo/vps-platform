@@ -3,7 +3,7 @@
 Реализованы `GET /healthz`, `GET /readyz`, `POST /api/v1/auth/login` и CRUD
 для `/api/v1/{users,regions,nodes,plans,prices}` по [OpenAPI](../docs/openapi.yaml).
 Аренда и биллинг требуют миграций по 003 включительно из PR #30.
-Отчёты относятся к #11.
+Аналитика и Swagger UI реализованы в #11.
 
 ## Аренда и биллинг
 
@@ -27,6 +27,35 @@
 У администратора действуют те же ограничения на чтение чужих VPS и счетов.
 После миграции 006 чтение автоматически переходит на представления из
 [модели БД](../docs/database.md).
+
+## Аналитика и Swagger UI
+
+Для отчётов нужна схема после миграции 006 из PR #32 (Issue #5).
+Роль приложения — `vps_app`. Миграции и права этот backend не меняет.
+
+Откройте [Swagger UI](http://localhost:8080/swagger/) и в **Authorize** вставьте
+значение `access_token` из login без префикса Bearer. Для запросов используется
+текущий адрес сервера. UI и [спецификация](http://localhost:8080/openapi.yaml)
+открыты без токена и показывают весь проектный контракт, включая операции в разработке.
+Статика UI встроена в Go-бинарник. Compose монтирует `docs/openapi.yaml` только
+для чтения. При запуске без Compose используйте рабочий каталог backend или корень репозитория.
+
+Все восемь `GET /api/v1/reports/{name}` и
+`POST /api/v1/admin/maintenance/revenue/refresh` доступны только активному admin.
+Пример запроса за сутки UTC с исключённой правой границей
+
+```sh
+curl -H "Authorization: Bearer $ADMIN_TOKEN" \
+  'http://localhost:8080/api/v1/reports/revenue?from=2025-02-01T00:00:00Z&to=2025-02-02T00:00:00Z&min_sales=2'
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" \
+  http://localhost:8080/api/v1/admin/maintenance/revenue/refresh
+```
+
+[Список отчётов, фильтры и сортировки](../docs/analytics.md).
+Каждая страница и total вычисляются одним SQL-запросом. Доход за произвольный
+интервал читается из v_invoices. Refresh без тела и параметров синхронно
+обновляет полные месяцы в mv_monthly_revenue в REPEATABLE READ. При занятой
+блокировке возвращается 409 refresh_in_progress.
 
 ## Каталог и пользователи
 
@@ -110,4 +139,9 @@ TestPostgresRentals требует 003 и проверяет три сценар
 Каждый HTTP-запрос на запись использует вложенную транзакцию pgx (savepoint).
 Перед откатом тест проверяет отложенные ограничения через SET CONSTRAINTS.
 Ошибки COMMIT проверяет отдельный unit-тест TestWriteCommitFailure.
+TestPostgresReports требует пустую БД с миграциями 001–006 и два подключения.
+Он проверяет восемь отчётов, границы периода, суммы 3000 копеек, загрузку 25%,
+сортировку и окна до пагинации, конфликт refresh и соответствие ответа состоянию MV.
+Для выборочного запуска из backend выполните
+`go test -race -count=1 -run TestPostgresReports ./internal/httpapi` с TEST_DATABASE_URL.
 Без переменной интеграционные тесты пропускаются.

@@ -10,9 +10,10 @@ curl http://localhost:8080/healthz
 docker compose logs api
 ```
 Статус API: Chi, pgx pool, login/JWT, bcrypt, middleware авторизации и ownership,
-health/readiness, CRUD каталога и пользователей. Бизнес-операции и отчёты HTTP — задачи #10–#11.
-Для `/readyz` и login примените миграции и настройте отдельный app login и
-`DATABASE_URL` по [инструкции БД](docs/db-run.md). Пример DSN не содержит пароля
-и не создаёт роль автоматически; автоматизация запуска БД относится к #12.
+health/readiness, CRUD каталога и пользователей. Восемь отчётов и обновление
+месячной выручки, аренда и биллинг. Для аналитики нужны миграции 001–006.
+[Swagger UI](http://localhost:8080/swagger/) показывает полный контракт проекта.
+Compose автоматически создаёт роли, применяет миграции и запускает API с отдельным app login.
+Подробнее — в [инструкции БД](docs/db-run.md).
 Настройки и проверки backend — [backend/README.md](backend/README.md).
 Локальные credentials не использовать на сервере. Задачи — GitHub Issues. Правила — CONTRIBUTING.md.
