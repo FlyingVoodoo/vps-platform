@@ -2,7 +2,7 @@
 test:
 	cd backend && go test ./... && go vet ./...
 config:
-	docker compose --env-file .env.example config --quiet
+	JWT_SECRET="$$(openssl rand -base64 32)" docker compose --env-file .env.example config --quiet
 up:
 	docker compose up --build -d
 down:
