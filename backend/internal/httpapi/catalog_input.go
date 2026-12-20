@@ -32,6 +32,9 @@ func number(s string) (int64, bool) {
 
 func parseList(resource, raw string) (database.ListOptions, bool) {
 	q := database.ListOptions{Limit: 20, Sort: "id"}
+	if resource == "transactions" || resource == "invoices" {
+		q.Sort = "-created_at"
+	}
 	params, err := url.ParseQuery(raw)
 	if err != nil {
 		return q, false
@@ -56,16 +59,26 @@ func parseList(resource, raw string) (database.ListOptions, bool) {
 			case "offset":
 				q.Offset = n
 			case "plan_id":
-				if resource != "prices" {
+				if resource != "prices" && resource != "instances" {
 					return q, false
 				}
 				q.PlanID = &n
 			case "region_id":
-				if resource != "nodes" {
+				if resource != "nodes" && resource != "instances" {
 					return q, false
 				}
 				q.RegionID = &n
 			}
+		case "status":
+			if resource != "instances" || (value != "active" && value != "terminated") {
+				return q, false
+			}
+			q.Status = value
+		case "kind":
+			if resource != "transactions" || (value != "charge" && value != "topup") {
+				return q, false
+			}
+			q.Kind = value
 		case "sort":
 			if !database.ValidSort(resource, value) {
 				return q, false

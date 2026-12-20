@@ -66,8 +66,8 @@ BEGIN
     EXCEPTION WHEN check_violation THEN NULL;
     END;
     BEGIN
-        INSERT INTO public.wallet_transactions (user_id, kind, amount_minor, request_id, created_at)
-        SELECT user_id, 'topup', -1, gen_random_uuid(), now() FROM public.wallets;
+        INSERT INTO public.wallet_transactions (user_id, amount_minor, request_id, created_at)
+        SELECT user_id, -1, gen_random_uuid(), now() FROM public.wallets;
         RAISE EXCEPTION 'отрицательное пополнение';
     EXCEPTION WHEN check_violation THEN NULL;
     END;

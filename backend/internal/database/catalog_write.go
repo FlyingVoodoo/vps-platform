@@ -65,6 +65,20 @@ func writeFailure(err error) error {
 			return auth.ErrDisabled
 		case "P1004":
 			return ErrForbidden
+		case "P1005":
+			return Conflict("catalog_disabled")
+		case "P1006":
+			return Conflict("price_unavailable")
+		case "P1007":
+			return Conflict("insufficient_funds")
+		case "P1008":
+			return Conflict("insufficient_resources")
+		case "P1009":
+			return Conflict("rental_not_active")
+		case "P1010":
+			return Conflict("rental_expired")
+		case "P1011":
+			return Conflict("idempotency_conflict")
 		case "P1012":
 			return Conflict("amount_overflow")
 		case "P1013":
