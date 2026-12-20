@@ -57,7 +57,16 @@ func TestPostgresAuth(t *testing.T) {
 	if err := tx.QueryRow(ctx, `INSERT INTO public.plans (code,cpu,ram_mib,disk_mib) VALUES ($1,1,1024,1024) RETURNING id`, "p8-"+suffix).Scan(&planID); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.QueryRow(ctx, `INSERT INTO public.instances (user_id,node_id,plan_id,name,status,created_at) VALUES ($1,$2,$3,'synthetic instance','active',now()) RETURNING id`, userID, nodeID, planID).Scan(&instanceID); err != nil {
+	// Migration 006 derives status from terminated_at.
+	var normalized bool
+	if err := tx.QueryRow(ctx, "SELECT to_regclass('public.v_instances') IS NOT NULL").Scan(&normalized); err != nil {
+		t.Fatal(err)
+	}
+	insertInstance := `INSERT INTO public.instances (user_id,node_id,plan_id,name,status,created_at) VALUES ($1,$2,$3,'synthetic instance','active',now()) RETURNING id`
+	if normalized {
+		insertInstance = `INSERT INTO public.instances(user_id,node_id,plan_id,name,created_at) VALUES($1,$2,$3,'synthetic instance',now()) RETURNING id`
+	}
+	if err := tx.QueryRow(ctx, insertInstance, userID, nodeID, planID).Scan(&instanceID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, "SET LOCAL ROLE vps_app"); err != nil {

@@ -17,6 +17,7 @@ func NewRouter(db Pinger, auth Auth, timeout time.Duration, catalog database.Cat
 	r.Get("/readyz", readiness(db, timeout))
 	r.Post("/api/v1/auth/login", auth.Login)
 	registerCatalog(r, auth, catalog, timeout)
+	registerRentals(r, auth, database.Rentals{DB: catalog.DB}, timeout)
 	return r
 }
 
