@@ -1,12 +1,12 @@
-# SQL-контракт и транзакции — проект для Backend + DB
+# SQL-контракт и транзакции — Backend + DB
 
 Существующий контракт: SQL обеспечивает атомарность и инварианты; Go выполняет
 BEGIN/COMMIT/ROLLBACK. Ни функция, ни процедура не коммитит. Базовый уровень
-READ COMMITTED, с блокировками строк и условными изменениями. Всё ниже с точными
-сигнатурами/служебными структурами — предложение R3/R4 из
-[contract-review.md](contract-review.md), а не реализованная миграция.
+READ COMMITTED, с блокировками строк и условными изменениями. Точные сигнатуры
+и служебные структуры описывают согласованные R3/R4 из
+[contract-review.md](contract-review.md). Реализация находится в миграциях.
 
-## Предлагаемые сигнатуры PostgreSQL
+## Сигнатуры PostgreSQL
 
 Имена схемы здесь public для однозначного вызова. Если DB выберет отдельную схему,
 её нужно одновременно изменить в этом контракте и SQL grants.
@@ -80,7 +80,7 @@ terminated_at=closed_at=t_op, не переписывает оплаченный
 ## Порядок блокировок и конкуренция
 
 Исходный относительный порядок сохраняется: wallet → instance/rental →
-node_resources. Предлагаемые уточнения для сериализации auth, цены и ключа:
+node_resources. Уточнения для сериализации auth, цены и ключа:
 
 1. users участвующих actor/получателя: `FOR SHARE` по id ASC. Это не конфликтует
    между бизнес-операциями, но блокирует параллельный disable/role update.
@@ -148,7 +148,7 @@ SQL строит канонический JSONB из **типизированн�
 Достаточно сравнения canonical JSONB; криптографическое расширение PostgreSQL
 не требуется. Если DB хранит hash, полное payload-сравнение всё равно обязательно.
 
-Предлагаемая **служебная** таблица (только на DB-ревью): request_id uuid PK,
+**Служебная** таблица: request_id uuid PK,
 actor_id bigint FK users, operation text CHECK rent_instance/extend_rental/topup_wallet,
 fingerprint jsonb, result jsonb nullable только пока транзакция работает,
 created_at timestamptz. FK ON DELETE/UPDATE RESTRICT. Финальный result обязателен
@@ -179,8 +179,8 @@ name после PATCH, но не создаёт второго освобожд�
 
 ## Ошибки SQL → HTTP
 
-Предлагается использовать явные custom SQLSTATE в RAISE (не разбирать текст
-сообщения PostgreSQL). detail/context наружу не выходят. Маппинг согласует DB:
+Используются явные custom SQLSTATE в RAISE (не разбирать текст
+сообщения PostgreSQL). detail/context наружу не выходят. Согласованный маппинг:
 
 | SQLSTATE | API code | HTTP | Где |
 |---|---|---|---|
@@ -197,8 +197,8 @@ name после PATCH, но не создаёт второго освобожд�
 | P1011 | idempotency_conflict | 409 | rent/extend/topup |
 | P1012 | amount_overflow | 409 | rent/extend/topup, суммы отчётов |
 
-Для CRUD предлагаются следующие стабильные имена и коды (DB подтверждает их
-в миграциях; Backend не классифицирует исключения по тексту):
+Для CRUD согласованы следующие стабильные имена и коды
+(Backend не классифицирует исключения по тексту):
 
 | SQLSTATE / constraint name | API code | HTTP |
 |---|---|---|
