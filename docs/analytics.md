@@ -1,4 +1,4 @@
-# Аналитика и materialized view — проект R5/R4
+# Аналитика и materialized view — R5/R4
 
 Все восемь GET `/api/v1/reports/<name>` — только active admin. Отдельные пути
 сохраняют имена исходного `/reports/{name}`, но позволяют типизировать каждый
@@ -72,7 +72,7 @@ HTTP revenue читает `v_invoices`. MV используется для от�
 материализации/refresh и полного месячного среза. Ни восемь отчётов, ни каталог не
 возвращают «кэшированные» значения из этой MV.
 
-Предлагаемый endpoint `POST /api/v1/admin/maintenance/revenue/refresh`, без тела,
+Endpoint `POST /api/v1/admin/maintenance/revenue/refresh`, без тела,
 синхронно вызывает в транзакции:
 
 ```sql
@@ -89,7 +89,7 @@ REFRESH MATERIALIZED VIEW public.mv_monthly_revenue. Refresh и запись м�
 Прямые refresh, обходящие эту функцию, для app/seed запрещены; seed вызывает тот же
 механизм после загрузки под подходящей доверенной ролью и передаёт seed admin ID.
 SECURITY DEFINER wrapper с фиксированным search_path позволяет app только EXECUTE,
-не владение MV. Конкретные grants подтверждает DB.
+не владение MV. Конкретные grants определяются миграциями БД.
 
 `result = {view:"mv_monthly_revenue",source_snapshot_at,refreshed_at}`.
 Для точности refresh-транзакция — REPEATABLE READ: до первого запроса получить snapshot;
@@ -99,7 +99,7 @@ source_snapshot_at=transaction_timestamp() — временная метка э�
 Go начинает транзакцию непосредственно перед вызовом, без других бизнес-запросов.
 refreshed_at=clock_timestamp() после завершения REFRESH, UTC.
 
-DB предлагается служебная singleton-запись `{view_name text PK, source_snapshot_at
+Служебная singleton-запись `{view_name text PK, source_snapshot_at
  timestamptz, refreshed_at timestamptz}`. До первого refresh её нет; это означает
 «не обновлена», не нулевой доход. Метаданные сохраняются вместе с MV, доступны для
 SQL-демонстрации; response refresh содержит те же значения. Между refresh MV может

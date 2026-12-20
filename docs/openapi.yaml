@@ -2,8 +2,8 @@ openapi: 3.0.3
 info:
   title: VPS rental API
   version: 0.2.0
-  description: 'Проект полного контракта Issue #7 для ревью Backend + DB, не описание уже реализованного
-    сервера. Предложения R1–R5 в contract-review.md требуют согласования. Общие правила api.md, SQL/idempotency
+  description: 'Полный HTTP-контракт Issue #7, согласованный Backend + DB.
+    Статус решений R1–R5 зафиксирован в contract-review.md. Общие правила api.md, SQL/idempotency
     transactions.md, аналитика analytics.md. JSON: неизвестные поля/параметры, дубликаты query, неверный
     Content-Type или тело у операции без requestBody — 400 validation_error. Деньги int64 копейки RUB,
     время UTC Z. PATCH application/json, переданные поля изменяются атомарно; null только где явно разрешён.
@@ -2126,7 +2126,7 @@ paths:
     post:
       operationId: maintenance_refresh_revenue
       summary: Обновить месячную materialized view
-      description: 'Права: admin. Предложение R4 для совместного ревью. Без тела. Синхронный REFRESH MATERIALIZED
+      description: 'Права: admin. R4. Без тела. Синхронный REFRESH MATERIALIZED
         VIEW; 200 после COMMIT. 409 refresh_in_progress при параллельном refresh. Только фиксированное
         имя mv_monthly_revenue; SQL/имя объекта от клиента не принимаются. source_snapshot_at — метка
         транзакции snapshot (не commit watermark), refreshed_at — завершение refresh. См. analytics.md.
@@ -2162,7 +2162,7 @@ paths:
     post:
       operationId: maintenance_expire_rentals
       summary: Завершить пакет истёкших аренд
-      description: 'Права: admin. Предложение R4 для совместного ревью. Передать {} для limit=20. Сервер
+      description: 'Права: admin. R4. Передать {} для limit=20. Сервер
         фиксирует cutoff=transaction_timestamp(); выбирает active с ends_at<=cutoff ORDER BY instance.id
         ASC, максимум limit. Вся пачка в одной транзакции; завершает через SQL с повторной проверкой срока
         под блокировкой. items только реально завершённые этой пачкой, по id ASC; processed=len(items).
