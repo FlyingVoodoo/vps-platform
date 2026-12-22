@@ -24,6 +24,7 @@ services:
       PGDATABASE: ${POSTGRES_DB}
       MIGRATOR_PASSWORD: ${MIGRATOR_PASSWORD:?set MIGRATOR_PASSWORD}
       APP_PASSWORD: ${APP_PASSWORD:?set APP_PASSWORD}
+      MONITOR_PASSWORD: ${MONITOR_PASSWORD:?set MONITOR_PASSWORD}
     depends_on:
       db:
         condition: service_healthy
@@ -51,6 +52,7 @@ services:
       - ./database/migrations:/migrations:ro
     restart: "no"
     command: ["up"]
+
   api:
     build: ./backend
     volumes:
@@ -71,5 +73,56 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - type: bind
+        source: ./infrastructure/monitoring/prometheus/prometheus.yml
+        target: /etc/prometheus/prometheus.yml
+        read_only: true
+        bind:
+          create_host_path: false
+      - prometheus_data:/prometheus
+    profiles:
+      - monitoring
+
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.17.1
+    environment:
+      DATA_SOURCE_URI: "db:5432/${POSTGRES_DB}?sslmode=disable"
+      DATA_SOURCE_USER: vps_monitor_login
+      DATA_SOURCE_PASS: ${MONITOR_PASSWORD:?set MONITOR_PASSWORD}
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    profiles:
+      - monitoring
+
+  grafana:
+    image: grafana/grafana:12.0.2
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - type: bind
+        source: ./infrastructure/monitoring/grafana/provisioning
+        target: /etc/grafana/provisioning
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./infrastructure/monitoring/grafana/dashboards
+        target: /var/lib/grafana/dashboards
+        read_only: true
+        bind:
+          create_host_path: false
+    profiles:
+      - monitoring
+
 volumes:
   pgdata:
+  prometheus_data:
+  grafana_data:
