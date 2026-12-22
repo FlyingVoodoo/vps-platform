@@ -10,16 +10,29 @@ import (
 
 func NewRouter(db Pinger, auth Auth, timeout time.Duration, catalog database.Catalog) chi.Router {
 	r := chi.NewRouter()
+
+	metrics, metricsHandler := newHTTPMetrics()
+
+	r.Use(metrics.observe)
 	r.Use(recoverPanic)
-	r.NotFound(func(w http.ResponseWriter, r *http.Request) { writeError(w, 404, "not_found") })
-	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) { writeError(w, 404, "not_found") })
+
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, 404, "not_found")
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, 404, "not_found")
+	})
+
+	r.Handle("/metrics", metricsHandler)
 	r.Get("/healthz", health)
 	r.Get("/readyz", readiness(db, timeout))
 	r.Post("/api/v1/auth/login", auth.Login)
+
 	registerCatalog(r, auth, catalog, timeout)
 	registerRentals(r, auth, database.Rentals{DB: catalog.DB}, timeout)
 	registerReports(r, auth, catalog, timeout)
 	registerSwagger(r)
+
 	return r
 }
 
