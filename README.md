@@ -77,6 +77,30 @@ curl -i http://localhost:8080/readyz
 
 Мониторинг предназначен для локального стенда. Алертинг не предусмотрен.
 
+## Демонстрация базы данных
+
+При обычном запуске Goose применяет [миграцию 007](database/migrations/007_performance_indexes.sql).
+Три индекса остаются в БД приложения. Проверить их можно из корня проекта:
+
+```sh
+docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\di public.*_idx"'
+```
+
+Для защиты запустите эксперименты отдельно. Нужны Docker Compose v2, psql,
+OpenSSL, awk, Python 3.10+ для замеров и Go 1.23+ для проверки конкуренции.
+Каждая команда создаёт свой временный проект и удаляет его вместе с тестовым
+томом при выходе. Основной стенд можно оставить запущенным.
+
+```sh
+# 100 000 аренд, сверка выручки, планы и медианы до и после индексации
+bash scripts/demo-db.sh perf
+
+# Два клиента, конфликт за память и откат (после добавления теста #14)
+bash scripts/demo-db.sh race
+```
+
+[Методика](tests/performance/README.md) · [Таблица и планы](docs/evidence/indexes.md)
+
 ## Правила работы
 
 Локальные credentials не использовать на сервере. Задачи — GitHub Issues. Правила — [CONTRIBUTING.md](CONTRIBUTING.md).
