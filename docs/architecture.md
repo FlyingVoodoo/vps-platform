@@ -1,2 +1,9 @@
 # Архитектура
-Клиент/Swagger -> Go REST API -> PostgreSQL. Модули auth, catalog, rental, billing, reports. HTTP handlers -> service -> pgx repository/SQL functions. Один процесс, без микросервисов. Compose: db + api, позднее migration job; мониторинг отдельным профилем. K3s — дополнительное окружение, не замена Compose. PostgreSQL один экземпляр, не заявлять HA. API stateless; реальные секреты через окружение/secret store, не Git. Порт API 8080, healthz liveness, readyz проверяет DB, metrics внутренний endpoint после реализации. База 5432, локальная публикация только loopback. Удалённый сервер отдельно от личной инфраструктуры.
+
+Клиент или Swagger обращается к Go REST API (Chi, pgx). Один процесс, модули auth, catalog, rentals и reports. HTTP-слой проверяет входные данные и права, слой database управляет транзакциями и вызывает SQL. PostgreSQL хранит данные и обеспечивает инварианты.
+
+Compose запускает db, bootstrap ролей, migrate (Goose) и api. Bootstrap и migrate — одноразовые контейнеры. API использует отдельный логин vps_app_login. Healthz проверяет HTTP-процесс, readyz — доступность БД. API и PostgreSQL публикуются только на loopback.
+
+Опциональный профиль monitoring включает Prometheus, postgres-exporter и Grafana. Ansible развёртывает тот же Compose на одном Fedora-хосте. PostgreSQL один экземпляр, HA нет.
+
+[Модель данных](db-model.md) · [Транзакции](transactions.md) · [Эксплуатация](infrastructure.md)
