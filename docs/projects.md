@@ -1,2 +1,0 @@
-# GitHub Projects
-Создать private Project на личном аккаунте, Board, статусы Backlog/Ready/In progress/Review/Done. В Workflows включить Auto-add для FlyingVoodoo/vps-platform, фильтр is:issue is:open; существующие Issues добавить вручную. Пригласить обоих участников отдельно в репозиторий и Project. Issues — источник истины; Codex получает issue через gh issue view N при доступе. Не выдавать токены в чат. Приоритет P0/P1 указан в заголовках задач. Автоматический запуск агентов не настроен.
