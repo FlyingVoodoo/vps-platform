@@ -56,11 +56,11 @@ curl --fail http://localhost:8080/readyz
 
 Дождитесь готовности API. Контейнеры bootstrap и migrate должны завершиться с кодом 0. PostgreSQL сохраняет данные в именованном томе `pgdata`.
 
-| Интерфейс | Адрес |
-|---|---|
-| Swagger UI | http://localhost:8080/swagger/ |
-| OpenAPI | http://localhost:8080/openapi.yaml |
-| PostgreSQL | 127.0.0.1:5433 |
+| Интерфейс | Локальный стенд | Удалённый через SSH |
+|---|---|---|
+| Swagger UI | http://localhost:8080/swagger/ | http://localhost:18080/swagger/ |
+| OpenAPI | http://localhost:8080/openapi.yaml | http://localhost:18080/openapi.yaml |
+| PostgreSQL | 127.0.0.1:5433 | Через SSH на сервере |
 
 Для остановки используйте `docker compose down` без `-v`, чтобы сохранить данные.
 
@@ -100,13 +100,27 @@ bash scripts/demo-db.sh perf
 docker compose --profile monitoring up --build -d
 ```
 
-| Компонент | Адрес |
-|---|---|
-| Prometheus | http://localhost:9090 |
-| Grafana | http://localhost:3000 |
-| Метрики API | http://localhost:8080/metrics |
+| Компонент | Локальный стенд | Удалённый через SSH |
+|---|---|---|
+| Prometheus | http://localhost:9090 | http://localhost:19090 |
+| Grafana | http://localhost:3000 | http://localhost:13000 |
+| Метрики API | http://localhost:8080/metrics | http://localhost:18080/metrics |
 
 Для существующего окружения добавьте `MONITOR_PASSWORD` из примера с собственным значением. Grafana автоматически получает источник данных и дашборд; при первом входе admin/admin смените пароль. Порты опубликованы только на loopback.
+
+### Удалённый доступ
+
+После развёртывания на сервере откройте туннель с клиентской машины, заменив `user@host` на доступный SSH-адрес:
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 18080:127.0.0.1:8080 \
+  -L 13000:127.0.0.1:3000 \
+  -L 19090:127.0.0.1:9090 \
+  user@host
+```
+
+Первые порты относятся к клиентской машине, последние — к серверу. Разные порты позволяют одновременно использовать локальный и удалённый стенды. Туннель должен оставаться открытым; для доступа из другой сети необходим доступный SSH-маршрут до сервера.
 
 [Ansible: развёртывание на Fedora](infrastructure/ansible/README.md) · [Эксплуатация и мониторинг](docs/infrastructure.md)
 
