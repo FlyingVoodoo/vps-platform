@@ -1,9 +1,9 @@
-# HTTP-контракт — Issue #7
+# HTTP-контракт
 
 [OpenAPI 0.2](openapi.yaml) задаёт пути, методы, operationId, схемы, примеры,
 параметры, права и ответы. Решения R1–R5 согласованы Backend и DB; статус и дата
-зафиксированы в [contract-review.md](contract-review.md). Контракт описывает
-ожидаемое поведение #8–#11 и не заменяет проверку реализации. SQL —
+зафиксированы в [contract-review.md](contract-review.md). Контракт определяет
+поведение API и проверяется интеграционными тестами. SQL —
 [transactions.md](transactions.md), отчёты — [analytics.md](analytics.md).
 
 ## Формат и общие правила
