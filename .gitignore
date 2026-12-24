@@ -8,3 +8,5 @@ bin/
 coverage.out
 .idea/
 .DS_Store
+
+/infrastructure/ansible/inventory.ini
