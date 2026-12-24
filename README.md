@@ -24,6 +24,12 @@ Compose автоматически создаёт роли, применяет �
 
 Настройки и проверки backend — [backend/README.md](backend/README.md).
 
+## Развёртывание через Ansible
+
+Для автоматизированного развёртывания предусмотрен Ansible playbook.
+
+[Инструкция по развёртыванию](infrastructure/ansible/README.md).
+
 ## Мониторинг
 
 Опциональный профиль `monitoring` включает Prometheus, Grafana и postgres-exporter.

@@ -1,3 +1,4 @@
+
 services:
   db:
     image: postgres:16
@@ -29,7 +30,7 @@ services:
       db:
         condition: service_healthy
     volumes:
-      - ./database:/database:ro
+      - ./database:/database:ro,z
     restart: "no"
     command:
       - psql
@@ -49,14 +50,14 @@ services:
       bootstrap:
         condition: service_completed_successfully
     volumes:
-      - ./database/migrations:/migrations:ro
+      - ./database/migrations:/migrations:ro,z
     restart: "no"
     command: ["up"]
 
   api:
     build: ./backend
     volumes:
-      - ./docs/openapi.yaml:/docs/openapi.yaml:ro
+      - ./docs/openapi.yaml:/docs/openapi.yaml:ro,z
     environment:
       DATABASE_URL: "host=db port=5432 user=vps_app_login password=${APP_PASSWORD:?set APP_PASSWORD} dbname=${POSTGRES_DB} sslmode=disable"
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
@@ -85,6 +86,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
+          selinux: z
       - prometheus_data:/prometheus
     profiles:
       - monitoring
@@ -113,12 +115,14 @@ services:
         read_only: true
         bind:
           create_host_path: false
+          selinux: z
       - type: bind
         source: ./infrastructure/monitoring/grafana/dashboards
         target: /var/lib/grafana/dashboards
         read_only: true
         bind:
           create_host_path: false
+          selinux: z
     profiles:
       - monitoring
 

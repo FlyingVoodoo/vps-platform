@@ -1,0 +1,143 @@
+
+---
+- name: Deploy VPS Platform
+  hosts: vps
+  become: true
+
+  vars:
+    project_dir: /opt/vps-platform
+    source_dir: "{{ playbook_dir }}/../.."
+    env_file: "{{ playbook_dir }}/.env.deploy"
+
+  tasks:
+    - name: Check target distribution
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == "Fedora"
+
+    - name: Remove Podman Docker compatibility package
+      ansible.builtin.dnf:
+        name: podman-docker
+        state: absent
+
+    - name: Install Docker Engine and Compose
+      ansible.builtin.dnf:
+        name:
+          - moby-engine
+          - docker-compose
+        state: present
+
+    - name: Enable Docker service
+      ansible.builtin.systemd_service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create project directory
+      ansible.builtin.file:
+        path: "{{ project_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: List tracked project files
+      ansible.builtin.command:
+        argv:
+          - git
+          - ls-files
+        chdir: "{{ source_dir }}"
+      delegate_to: localhost
+      become: false
+      register: project_files
+      changed_when: false
+
+    - name: Create source directories
+      ansible.builtin.file:
+        path: "{{ project_dir }}/{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: >-
+        {{ project_files.stdout_lines
+           | map('dirname')
+           | reject('equalto', '')
+           | unique | list }}
+
+    - name: Copy project files
+      ansible.builtin.copy:
+        src: "{{ source_dir }}/{{ item }}"
+        dest: "{{ project_dir }}/{{ item }}"
+        mode: preserve
+      loop: "{{ project_files.stdout_lines }}"
+      register: source_copy
+
+    - name: Copy deployment environment
+      ansible.builtin.copy:
+        src: "{{ env_file }}"
+        dest: "{{ project_dir }}/.env"
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      register: env_copy
+
+    - name: Check completed initialization containers
+      ansible.builtin.command:
+        argv:
+          - docker
+          - ps
+          - --all
+          - --filter
+          - label=com.docker.compose.project=vps-platform
+          - --filter
+          - status=exited
+          - --filter
+          - exited=0
+          - --format
+          - !unsafe '{{.Label "com.docker.compose.service"}}'
+      register: initialized
+      changed_when: false
+
+    - name: Deploy updated application
+      community.docker.docker_compose_v2:
+        project_src: "{{ project_dir }}"
+        project_name: vps-platform
+        profiles:
+          - monitoring
+        state: present
+        build: always
+      when: >-
+        source_copy.changed or
+        env_copy.changed or
+        'bootstrap' not in initialized.stdout_lines or
+        'migrate' not in initialized.stdout_lines
+      no_log: true
+
+    - name: Ensure application services are running
+      community.docker.docker_compose_v2:
+        project_src: "{{ project_dir }}"
+        project_name: vps-platform
+        profiles:
+          - monitoring
+        services:
+          - db
+          - api
+          - prometheus
+          - postgres-exporter
+          - grafana
+        dependencies: false
+        state: present
+        build: never
+      no_log: true
+
+    - name: Check API health and readiness
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:8080/{{ item }}"
+        status_code: 200
+      loop:
+        - healthz
+        - readyz
+      register: health
+      until: health.status == 200
+      retries: 15
+      delay: 3
