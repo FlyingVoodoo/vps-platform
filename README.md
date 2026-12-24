@@ -1,40 +1,100 @@
-# Платформа аренды VPS
+# VPS Platform
 
-Курсовой проект МАИ по БД. Go + PostgreSQL. Виртуальные машины и платежи симулируются.
+![Go](https://img.shields.io/badge/Go-1.23-00ADD8?logo=go&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![Ansible](https://img.shields.io/badge/Ansible-deploy-EE0000?logo=ansible&logoColor=white)
+![Prometheus](https://img.shields.io/badge/Prometheus-metrics-E6522C?logo=prometheus&logoColor=white)
+![Grafana](https://img.shields.io/badge/Grafana-dashboards-F46800?logo=grafana&logoColor=white)
+[![CI](https://github.com/FlyingVoodoo/vps-platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/FlyingVoodoo/vps-platform/actions/workflows/ci.yml)
 
-## Начало работы
+Информационная система аренды VPS — командный курсовой проект МАИ по дисциплине «Базы данных». Виртуальные машины, вычислительные ресурсы и платежи моделируются в PostgreSQL; реального гипервизора и платёжного шлюза нет.
 
-Читайте [спецификацию](docs/specification.md), [модель БД](docs/database.md), [API](docs/openapi.yaml), [матрицу требований](docs/requirements.md) и [AGENTS.md](AGENTS.md).
+## Возможности
+
+- Каталог регионов, вычислительных узлов, тарифов и истории цен.
+- Аренда, продление и завершение VPS с атомарным изменением ресурсов и виртуального баланса.
+- Счета, проводки, аудит, восемь аналитических отчётов.
+- REST API с JWT, разграничением доступа и Swagger UI.
+- Воспроизводимые миграции, тестовые данные, конкурентные эксперименты и исследование индексов.
+
+## Архитектура
+
+```mermaid
+flowchart LR
+    Client["Клиент / Swagger"] --> API["Go REST API"]
+    API --> DB[("PostgreSQL 16")]
+    Bootstrap["Bootstrap ролей"] --> DB
+    Goose["Goose: миграции 001–007"] --> DB
+    Exporter["postgres-exporter"] --> DB
+    Prom["Prometheus"] --> API
+    Prom --> Exporter
+    Grafana["Grafana"] --> Prom
+```
+
+Go (Chi, pgx) отвечает за HTTP, авторизацию, валидацию и управление транзакциями. PostgreSQL обеспечивает бизнес-инварианты, блокировки, атомарные операции и аналитику. Мониторинг — опциональный профиль Compose.
+
+[ER-диаграмма и 3НФ](docs/db-model.md) · [Модель данных](docs/database.md) · [Транзакции](docs/transactions.md)
+
+## Быстрый запуск
+
+Нужны Docker Engine / Docker Desktop, Docker Compose v2 и OpenSSL. Из корня репозитория на новом локальном стенде:
 
 ```sh
 cp .env.example .env
-export JWT_SECRET="$(openssl rand -base64 32)"
-docker compose up --build -d
-curl http://localhost:8080/healthz
-docker compose logs api
+openssl rand -base64 32
 ```
 
-Статус API: Chi, pgx pool, login/JWT, bcrypt, middleware авторизации и ownership, health/readiness, CRUD каталога и пользователей. Восемь отчётов и обновление месячной выручки, аренда и биллинг. Для аналитики нужны миграции 001–006.
+Запишите полученный ключ в `JWT_SECRET` в файле `.env`. Пример содержит только локальные тестовые пароли; для удалённого стенда задайте собственные секреты до первого запуска.
 
-[Swagger UI](http://localhost:8080/swagger/) показывает полный контракт проекта.
+```sh
+docker compose up --build -d
+docker compose ps -a
+curl --fail http://localhost:8080/healthz
+curl --fail http://localhost:8080/readyz
+```
 
-Compose автоматически создаёт роли, применяет миграции и запускает API с отдельным app login.
+Дождитесь готовности API. Контейнеры bootstrap и migrate должны завершиться с кодом 0. PostgreSQL сохраняет данные в именованном томе `pgdata`.
 
-Подробнее — в [инструкции БД](docs/db-run.md).
+| Интерфейс | Адрес |
+|---|---|
+| Swagger UI | http://localhost:8080/swagger/ |
+| OpenAPI | http://localhost:8080/openapi.yaml |
+| PostgreSQL | 127.0.0.1:5433 |
 
-Настройки и проверки backend — [backend/README.md](backend/README.md).
+Для остановки используйте `docker compose down` без `-v`, чтобы сохранить данные.
 
-## Развёртывание через Ansible
+[Подробная инструкция БД](docs/db-run.md) · [Backend и API](backend/README.md)
 
-Для автоматизированного развёртывания предусмотрен Ansible playbook.
+## Демонстрация и эксперименты
 
-[Инструкция по развёртыванию](infrastructure/ansible/README.md).
+Через Swagger можно показать авторизацию, пополнение баланса, аренду, продление и завершение VPS, а также аналитические отчёты. Для исторических данных используйте [demo seed](docs/db-seed.md) на пустой БД; для входа потребуется подготовить тестовые bcrypt-хеши. Для аренды, продления и пополнения передавайте Idempotency-Key (UUID).
 
-## Мониторинг
+```sh
+make test
+make config
+bash scripts/demo-db.sh race
+bash scripts/demo-db.sh perf
+```
 
-Опциональный профиль `monitoring` включает Prometheus, Grafana и postgres-exporter.
+Для двух последних команд нужны локальные psql, OpenSSL, awk, Go 1.23+ (race) и Python 3.10+ (perf). Они создают отдельные временные Compose-проекты и удаляют только их тестовые тома.
 
-Для существующего `.env` необходимо добавить `MONITOR_PASSWORD` согласно `.env.example`.
+### Результаты исследования индексов
+
+100 000 аренд, seed 42, PostgreSQL 16.10. Медианы пяти замеров на прогретом наборе:
+
+| Запрос | До, мс | После, мс |
+|---|---:|---:|
+| Истекающие аренды | 21.376 | 0.813 |
+| Выручка за период | 32.550 | 5.711 |
+| История VPS пользователя | 14.122 | 0.139 |
+| UPDATE | 18.287 | 29.161 |
+
+Это результаты конкретного эксперимента, не гарантия производительности. Индексы увеличивают стоимость некоторых записей.
+
+[Планы и buffers](docs/evidence/indexes.md) · [Конкурентность и rollback](docs/evidence/concurrency.md) · [Пакетная загрузка](docs/evidence/large.md) · [Проверки БД](docs/evidence/db-validation.md)
+
+## Эксплуатация
 
 ```sh
 docker compose --profile monitoring up --build -d
@@ -46,67 +106,29 @@ docker compose --profile monitoring up --build -d
 | Grafana | http://localhost:3000 |
 | Метрики API | http://localhost:8080/metrics |
 
-При первом запуске Grafana используются стандартные credentials `admin/admin`, если не задано иное. Пароль необходимо изменить.
+Для существующего окружения добавьте `MONITOR_PASSWORD` из примера с собственным значением. Grafana автоматически получает источник данных и дашборд; при первом входе admin/admin смените пароль. Порты опубликованы только на loopback.
 
-Источник данных и [дашборд VPS Platform Overview](http://localhost:3000/d/vps-platform-overview) автоматически настраиваются через provisioning.
+[Ansible: развёртывание на Fedora](infrastructure/ansible/README.md) · [Эксплуатация и мониторинг](docs/infrastructure.md)
 
-Собираемые метрики:
+## Структура
 
-- API: RPS, HTTP 5xx, средняя задержка, p50/p95/p99, активные запросы.
-- PostgreSQL: доступность, подключения, commits и rollbacks.
-- Go runtime: goroutines и использование heap.
+| Каталог | Содержание |
+|---|---|
+| [backend/](backend/) | Go API, авторизация, pgx, тесты |
+| [database/](database/) | Миграции, SQL, seed, проверки |
+| [infrastructure/](infrastructure/) | Ansible и мониторинг |
+| [scripts/](scripts/) | Запуск экспериментов и SQL-тестов |
+| [tests/](tests/) | Конкурентность и производительность |
+| [docs/](docs/) | Модель, контракты, методика и результаты |
 
-Для сбора метрик PostgreSQL используется отдельный login с ролью `pg_monitor`.
+## Команда
 
-Конфигурация мониторинга — [infrastructure/monitoring/](infrastructure/monitoring/).
+| Участник | Зона ответственности |
+|---|---|
+| [huntuzavvvr](https://github.com/huntuzavvvr) | Database: модель, миграции, SQL, аудит, seed |
+| [pozercpp](https://github.com/pozercpp) | Backend: REST API, авторизация, бизнес-сценарии, тесты |
+| [FlyingVoodoo](https://github.com/FlyingVoodoo) | Platform: Compose, CI, пакетная загрузка, конкурентность, индексы, мониторинг, Ansible |
 
-### Проверка отказа БД
+Распределение зон ответственности уточняется индивидуальными отчётами и историей PR.
 
-На локальном стенде:
-
-```sh
-docker compose stop db
-curl -i http://localhost:8080/healthz
-curl -i http://localhost:8080/readyz
-```
-
-API продолжает отдавать метрики, но readiness возвращает 503. Дашборд отражает недоступность PostgreSQL и рост доли HTTP 5xx.
-
-Восстановление:
-
-```sh
-docker compose start db
-curl -i http://localhost:8080/readyz
-```
-
-После восстановления доля ошибок может оставаться ненулевой в течение пяти минут из-за окна агрегации PromQL.
-
-Мониторинг предназначен для локального стенда. Алертинг не предусмотрен.
-
-## Демонстрация базы данных
-
-При обычном запуске Goose применяет [миграцию 007](database/migrations/007_performance_indexes.sql).
-Три индекса остаются в БД приложения. Проверить их можно из корня проекта:
-
-```sh
-docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\di public.*_idx"'
-```
-
-Для защиты запустите эксперименты отдельно. Нужны Docker Compose v2, psql,
-OpenSSL, awk, Python 3.10+ для замеров и Go 1.23+ для проверки конкуренции.
-Каждая команда создаёт свой временный проект и удаляет его вместе с тестовым
-томом при выходе. Основной стенд можно оставить запущенным.
-
-```sh
-# 100 000 аренд, сверка выручки, планы и медианы до и после индексации
-bash scripts/demo-db.sh perf
-
-# Два клиента, конфликт за память и откат (после добавления теста #14)
-bash scripts/demo-db.sh race
-```
-
-[Методика](tests/performance/README.md) · [Таблица и планы](docs/evidence/indexes.md)
-
-## Правила работы
-
-Локальные credentials не использовать на сервере. Задачи — GitHub Issues. Правила — [CONTRIBUTING.md](CONTRIBUTING.md).
+[Спецификация](docs/specification.md) · [Требования преподавателя](docs/requirements.md) · [OpenAPI](docs/openapi.yaml) · [Правила разработки](CONTRIBUTING.md)
